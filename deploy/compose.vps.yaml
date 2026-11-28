@@ -1,0 +1,40 @@
+name: finanza-production
+
+services:
+  backend:
+    image: finanza-vps-backend:${FINANZA_COMMIT:?Informe o SHA do deploy}
+    build:
+      context: ../backend
+      target: production
+    network_mode: host
+    env_file:
+      - /opt/finanza/backend/.env
+    environment:
+      NODE_ENV: production
+      HOST: 127.0.0.1
+      PORT: 3100
+    volumes:
+      - /var/www/finanzaai.tech/downloads:/var/www/finanzaai.tech/downloads:ro
+    restart: unless-stopped
+    init: true
+    command: ["node", "dist/main.js"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  frontend:
+    image: finanza-vps-frontend:${FINANZA_COMMIT:?Informe o SHA do deploy}
+    build:
+      context: ../frontend
+      target: production
+    ports:
+      - "127.0.0.1:3180:80"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
