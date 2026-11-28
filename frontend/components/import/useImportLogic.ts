@@ -254,7 +254,7 @@ export function useImportLogic(
             isPreviouslyRejected: t.isPreviouslyRejected,
             selected: !t.isFuzzyDuplicate &&
                 !t.isPreviouslyRejected &&
-                !['SALDO ANTERIOR', 'SALDO FINAL', 'RESGATE AUTOMATICO', 'APLICACAO'].some(kw => t.description?.toUpperCase().includes(kw)),
+                !['SALDO ANTERIOR', 'SALDO FINAL'].some(kw => t.description?.toUpperCase().includes(kw)),
         }));
         setParsedTxs(uiTransactions);
         setFilterMode('all');
