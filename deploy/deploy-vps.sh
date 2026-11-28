@@ -8,6 +8,7 @@ base=/opt/finanza-deploy
 remote=https://github.com/SelmoCastro/financa_new.git
 nginx=$(readlink -f /etc/nginx/sites-enabled/finanzaai.tech)
 env_file=/opt/finanza/backend/.env
+asset_cache=/var/www/finanzaai.tech/asset-cache/assets
 release="$base/releases/$commit"
 previous=""
 swapped=0
@@ -89,6 +90,22 @@ docker inspect -f '{{.State.Running}}' finanza-postgres | grep -qx true
 compose "$commit" config --quiet
 compose "$commit" build
 
+# Publish hashed files before any HTML can refer to them. Keep the previous
+# release available to open tabs and for rollback even after old images expire.
+publish_frontend_assets() {
+  local image_sha=$1 source_dir
+  source_dir=$(mktemp -d "$work/frontend-assets.XXXXXX")
+  docker run --rm --network none --entrypoint tar "finanza-vps-frontend:$image_sha" \
+    -C /usr/share/nginx/html/assets -cf - . | tar -xf - -C "$source_dir"
+  bash "$release/deploy/frontend-assets.sh" "$source_dir" "$asset_cache"
+}
+if [[ -n $previous ]]; then
+  publish_frontend_assets "$previous"
+elif [[ -d /opt/finanza/frontend/dist/assets ]]; then
+  bash "$release/deploy/frontend-assets.sh" /opt/finanza/frontend/dist/assets "$asset_cache"
+fi
+publish_frontend_assets "$commit"
+
 backup="$work/database.dump"
 python3 - "$env_file" "$backup" "$release/backend/prisma/migrations" "$previous" <<'PY'
 import os
@@ -141,6 +158,14 @@ if ! cmp -s "$work/nginx.before" "$work/nginx.after"; then
   nginx -t
   systemctl reload nginx
 fi
+for attempt in $(seq 1 10); do
+  if curl -fsSI --max-time 4 --resolve finanzaai.tech:443:127.0.0.1 https://finanzaai.tech/login > "$work/web-headers" &&
+    grep -qi '^Cache-Control: no-store' "$work/web-headers"; then
+    break
+  fi
+  sleep 1
+done
+grep -qi '^Cache-Control: no-store' "$work/web-headers"
 curl -fsS --max-time 15 --resolve finanzaai.tech:443:127.0.0.1 https://finanzaai.tech/ > "$work/public"
 cmp "$work/home" "$work/public"
 curl -fsS --max-time 15 --resolve finanzaai.tech:443:127.0.0.1 "https://finanzaai.tech$asset" -o /dev/null
@@ -164,6 +189,11 @@ fi
 printf '%s\n' "$commit" > "$work/active"
 mv -- "$work/active" "$base/active"
 echo "FinanzaAI em produção: $commit"
+
+# Clean old, unreferenced assets only after the current and previous builds
+# have refreshed the timestamps of everything they still use.
+find "$asset_cache" -maxdepth 1 -type f -mtime +30 -delete ||
+  echo "Falha ao limpar assets antigos." >&2
 
 # Retain the active and previous images and the five latest database backups.
 mapfile -t backups < <(find "$base/backups" -maxdepth 1 -type f -name '*.dump' | sort -r)
