@@ -22,6 +22,23 @@ import {
 } from '../common/services/balance-helper';
 import { normalizeDesc } from '../common/utils/normalize';
 
+function importMatchKey(
+  transaction: {
+    accountId?: string | null;
+    creditCardId?: string | null;
+    date: string | Date;
+    type: string;
+  },
+  amount: number,
+) {
+  const { creditCardId, accountId, date, type } = transaction;
+  const day = new Date(date).toISOString().slice(0, 10);
+  const destination = creditCardId
+    ? `card:${creditCardId}`
+    : `account:${accountId ?? ''}`;
+  return `${destination}_${day}_${type}_${amount}`;
+}
+
 @Injectable()
 export class TransactionsImportService {
   constructor(
@@ -49,8 +66,6 @@ export class TransactionsImportService {
       'closing balance',
       'saldo inicial',
       'saldo final',
-      'resgate automatico',
-      'aplicacao',
     ];
     transactionsData = transactionsData.filter((t) => {
       const desc = (t.description || '').toLowerCase().trim();
@@ -75,7 +90,6 @@ export class TransactionsImportService {
     const fitIds = transactionsData
       .map((t) => t.fitId)
       .filter(Boolean) as string[];
-    const targetAccountId = transactionsData[0]?.accountId;
 
     // 1. Silent Skip: FITIDs já confirmados no banco (transação salva)
     let existingFitIds = new Set<string>();
@@ -97,13 +111,15 @@ export class TransactionsImportService {
       history.forEach((h) => historyMap.set(h.fitId, h.status));
     }
 
-    // 3. Content Match - Busca transações que batem exatamente em Data + Valor + Descrição
+    // 3. Compara o conteúdo de transações do mesmo dia e destino.
     const minDate = new Date(
       Math.min(...transactionsData.map((t) => new Date(t.date).getTime())),
     );
     const maxDate = new Date(
       Math.max(...transactionsData.map((t) => new Date(t.date).getTime())),
     );
+    minDate.setUTCHours(0, 0, 0, 0);
+    maxDate.setUTCHours(23, 59, 59, 999);
 
     const existingContent = await this.prisma.transaction.findMany({
       where: {
@@ -115,36 +131,27 @@ export class TransactionsImportService {
         date: true,
         amount: true,
         description: true,
-        fitId: true,
         accountId: true,
+        creditCardId: true,
+        type: true,
       },
     });
 
-    const contentSet = new Set(
-      existingContent.map(
-        (t) =>
-          `${t.date.toISOString().split('T')[0]}_${decryptAmount(t.amount, this.encryption)}_${normalizeDesc(t.description)}`,
-      ),
-    );
-
-    // 4. Fuzzy Hash (mesma data + valor apenas, para avisar possível erro)
-    const fuzzySet = new Set(
-      existingContent
-        .filter((t) => t.accountId === targetAccountId)
-        .map(
-          (t) =>
-            `${t.date.toISOString().split('T')[0]}_${decryptAmount(t.amount, this.encryption)}`,
-        ),
-    );
+    const contentSet = new Set<string>();
+    const fuzzySet = new Set<string>();
+    for (const transaction of existingContent) {
+      const amount = decryptAmount(transaction.amount, this.encryption);
+      const key = importMatchKey(transaction, amount);
+      fuzzySet.add(key);
+      contentSet.add(`${key}_${normalizeDesc(transaction.description)}`);
+    }
 
     const toReview: ImportTransactionData[] = [];
     const descriptionsToClassify = new Set<string>();
 
     for (const raw of transactionsData) {
-      const txDate = new Date(raw.date);
-      const dateStr = txDate.toISOString().split('T')[0];
-      const contentKey = `${dateStr}_${raw.amount}_${normalizeDesc(raw.description)}`;
-      const fuzzyKey = `${dateStr}_${raw.amount}`;
+      const fuzzyKey = importMatchKey(raw, Number(raw.amount));
+      const contentKey = `${fuzzyKey}_${normalizeDesc(raw.description)}`;
 
       if (raw.fitId && existingFitIds.has(raw.fitId)) continue;
       if (raw.fitId && historyMap.get(raw.fitId) === 'ACCEPTED') continue;
@@ -382,17 +389,11 @@ export class TransactionsImportService {
         return true;
       });
 
-      const normalizedTransactions = candidates
+      const toInsert = candidates
         .filter((t) => !(t.fitId && existingFitIds.has(t.fitId)))
         .map((t) => ({
-          source: t,
-          amountValue: Number(t.amount),
-        }));
-
-      const toInsert = normalizedTransactions.map(
-        ({ source: t, amountValue }) => ({
           description: t.description,
-          amount: encryptAmount(amountValue, this.encryption),
+          amount: encryptAmount(Number(t.amount), this.encryption),
           date: new Date(t.date),
           type: t.type,
           isFixed: t.isFixed || false,
@@ -400,26 +401,28 @@ export class TransactionsImportService {
           classificationRule: t.classificationRule || 30,
           categoryId: t.categoryId,
           categoryLegacy: t.categoryLegacy,
-          accountId: t.type === 'EXPENSE' && t.creditCardId ? null : t.accountId,
+          accountId:
+            t.type === 'EXPENSE' && t.creditCardId ? null : t.accountId,
           creditCardId: t.creditCardId,
           userId,
-        }),
-      );
+        }));
 
       if (toInsert.length === 0) {
-        await this.saveImportHistory(userId, [], rejectedFitIds);
+        await this.saveImportHistory(userId, [], rejectedFitIds, tx);
         return { importedCount: 0 };
       }
 
-      const result = await tx.transaction.createMany({
+      const inserted = await tx.transaction.createManyAndReturn({
         data: toInsert,
         skipDuplicates: true,
+        select: { accountId: true, amount: true, type: true, fitId: true },
       });
 
       // Atualizar saldo das contas
       const accountDeltas: Record<string, number> = {};
-      for (const { source: t, amountValue } of normalizedTransactions) {
-        if (t.accountId && !(t.type === 'EXPENSE' && t.creditCardId)) {
+      for (const t of inserted) {
+        if (t.accountId) {
+          const amountValue = decryptAmount(t.amount, this.encryption);
           const adj =
             t.type === 'INCOME'
               ? amountValue
@@ -457,7 +460,7 @@ export class TransactionsImportService {
       }
 
       // Persistir histórico de importação
-      const acceptedFitIds = toInsert
+      const acceptedFitIds = inserted
         .map((t) => t.fitId)
         .filter(Boolean) as string[];
       await this.saveImportHistory(userId, acceptedFitIds, rejectedFitIds, tx);
@@ -467,10 +470,10 @@ export class TransactionsImportService {
         action: 'transaction.import',
         actorId: userId,
         targetType: 'Transaction',
-        details: { importedCount: result.count },
+        details: { importedCount: inserted.length },
       });
 
-      return { importedCount: result.count };
+      return { importedCount: inserted.length };
     });
   }
 

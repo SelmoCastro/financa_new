@@ -31,7 +31,7 @@ type TxLike = {
   $queryRaw: jest.Mock;
   transaction: {
     findMany: jest.Mock;
-    createMany: jest.Mock;
+    createManyAndReturn: jest.Mock;
   };
   account: {
     findMany: jest.Mock;
@@ -48,7 +48,7 @@ type TxLike = {
   };
 };
 
-function createServiceScenario() {
+function createServiceScenario({ skipFitIdLookup = false } = {}) {
   const persistedTransactions: TransactionRow[] = [];
   const accountState = {
     balance: 1000,
@@ -67,6 +67,7 @@ function createServiceScenario() {
         ]),
         transaction: {
           findMany: jest.fn(({ where }: { where?: TransactionWhere }) => {
+            if (skipFitIdLookup) return [];
             const fitIds = where?.fitId?.in;
             if (!fitIds || fitIds.length === 0) return [];
             return persistedTransactions
@@ -80,33 +81,36 @@ function createServiceScenario() {
               )
               .map((row) => ({ fitId: row.fitId }));
           }),
-          createMany: jest.fn(({ data }: { data: TransactionRow[] }) => {
-            let count = 0;
-            for (const row of data) {
-              const duplicate =
-                row.fitId &&
-                persistedTransactions.some(
-                  (existing) =>
-                    existing.userId === row.userId &&
-                    existing.fitId === row.fitId &&
-                    existing.deletedAt === null,
-                );
-              if (duplicate) continue;
-              persistedTransactions.push({
-                id: `tx-${persistedTransactions.length + 1}`,
-                userId: row.userId,
-                fitId: row.fitId ?? null,
-                accountId: row.accountId ?? null,
-                amount: row.amount,
-                type: row.type,
-                description: row.description,
-                deletedAt: null,
-                date: row.date,
-              });
-              count += 1;
-            }
-            return { count };
-          }),
+          createManyAndReturn: jest.fn(
+            ({ data }: { data: TransactionRow[] }) => {
+              const inserted: TransactionRow[] = [];
+              for (const row of data) {
+                const duplicate =
+                  row.fitId &&
+                  persistedTransactions.some(
+                    (existing) =>
+                      existing.userId === row.userId &&
+                      existing.fitId === row.fitId &&
+                      existing.deletedAt === null,
+                  );
+                if (duplicate) continue;
+                const persisted = {
+                  id: `tx-${persistedTransactions.length + 1}`,
+                  userId: row.userId,
+                  fitId: row.fitId ?? null,
+                  accountId: row.accountId ?? null,
+                  amount: row.amount,
+                  type: row.type,
+                  description: row.description,
+                  deletedAt: null,
+                  date: row.date,
+                };
+                persistedTransactions.push(persisted);
+                inserted.push(persisted);
+              }
+              return inserted;
+            },
+          ),
         },
         account: {
           findMany: jest.fn(({ where }: { where?: AccountWhere }) => {
@@ -142,10 +146,10 @@ function createServiceScenario() {
       findMany: jest.fn(() => []),
     },
     transaction: {
-      findMany: jest.fn(),
+      findMany: jest.fn((): TransactionRow[] => []),
     },
     importedFitId: {
-      findMany: jest.fn(),
+      findMany: jest.fn(() => []),
     },
     account: {
       findMany: jest.fn(({ where }: { where?: AccountWhere }) => {
@@ -160,7 +164,7 @@ function createServiceScenario() {
 
   const service = new TransactionsImportService(
     prismaMock as unknown as PrismaService,
-    { classifyTransactions: jest.fn() } as unknown as AiService,
+    { classifyTransactions: jest.fn(() => ({})) } as unknown as AiService,
     { log: jest.fn() } as unknown as AuditService,
     {
       isEnabled: jest.fn(() => false),
@@ -216,7 +220,7 @@ describe('TransactionsImportService.confirmImport', () => {
     const tx = lastTx();
     expect(tx).toBeDefined();
     if (!tx) throw new Error('missing transaction context');
-    expect(tx.transaction.createMany).toHaveBeenCalledTimes(1);
+    expect(tx.transaction.createManyAndReturn).toHaveBeenCalledTimes(1);
     expect(tx.importedFitId.upsert).toHaveBeenCalledTimes(1);
   });
 
@@ -244,6 +248,35 @@ describe('TransactionsImportService.confirmImport', () => {
     expect(accountState.balance).toBe(950);
   });
 
+  it('atualiza saldo e histórico só para as linhas aceitas pelo banco', async () => {
+    const { service, accountState, persistedTransactions, lastTx } =
+      createServiceScenario({ skipFitIdLookup: true });
+    const expense = {
+      fitId: 'already-inserted',
+      accountId: 'account-1',
+      amount: 50,
+      date: '2026-08-02T12:00:00.000Z',
+      description: 'Compra',
+      type: 'EXPENSE',
+    };
+    await service.confirmImport([expense], 'user-1');
+
+    const result = await service.confirmImport(
+      [expense, { ...expense, fitId: 'new-expense', amount: 20 }],
+      'user-1',
+    );
+
+    expect(result).toEqual({ importedCount: 1 });
+    expect(persistedTransactions).toHaveLength(2);
+    expect(accountState.balance).toBe(930);
+    expect(lastTx()?.importedFitId.upsert).toHaveBeenCalledTimes(1);
+    expect(lastTx()?.importedFitId.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: { fitId: 'new-expense', userId: 'user-1', status: 'ACCEPTED' },
+      }),
+    );
+  });
+
   it('rejeita importação com saldo negativo projetado', async () => {
     const { service } = createServiceScenario();
 
@@ -262,5 +295,77 @@ describe('TransactionsImportService.confirmImport', () => {
         'user-1',
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('TransactionsImportService.validateImport', () => {
+  const expense = {
+    accountId: 'account-1',
+    amount: 50,
+    date: '2026-08-02T12:00:00.000Z',
+    description: 'Compra',
+    type: 'EXPENSE',
+  };
+
+  it('compara duplicatas por dia, destino e tipo', async () => {
+    const { service, prismaMock } = createServiceScenario();
+    prismaMock.transaction.findMany.mockReturnValue([
+      {
+        ...expense,
+        id: 'tx-1',
+        userId: 'user-1',
+        deletedAt: null,
+        amount: '50',
+        date: new Date('2026-08-02T02:00:00.000Z'),
+      },
+    ]);
+
+    const result = await service.validateImport(
+      [
+        { ...expense, accountId: 'account-2' },
+        { ...expense, creditCardId: 'card-1' },
+        { ...expense, type: 'INCOME' },
+        { ...expense, description: 'Compra semelhante' },
+        expense,
+      ],
+      'user-1',
+    );
+
+    expect(result.skippedCount).toBe(1);
+    expect(result.preview?.map((entry) => entry.isFuzzyDuplicate)).toEqual([
+      false,
+      false,
+      false,
+      true,
+    ]);
+    expect(prismaMock.transaction.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: 'user-1',
+          deletedAt: null,
+          date: {
+            gte: new Date('2026-08-02T00:00:00.000Z'),
+            lte: new Date('2026-08-02T23:59:59.999Z'),
+          },
+        },
+      }),
+    );
+  });
+
+  it('mantém aplicação e resgate na prévia e filtra linhas de saldo', async () => {
+    const { service } = createServiceScenario();
+    const result = await service.validateImport(
+      [
+        { ...expense, description: 'APLICACAO CDB' },
+        { ...expense, description: 'RESGATE AUTOMATICO', type: 'INCOME' },
+        { ...expense, description: 'SALDO ANTERIOR' },
+      ],
+      'user-1',
+    );
+
+    expect(result.preview?.map((entry) => entry.description)).toEqual([
+      'APLICACAO CDB',
+      'RESGATE AUTOMATICO',
+    ]);
   });
 });
