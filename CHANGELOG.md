@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.13.0] (2026-11-28)
+
+### Melhorias
+- Formulário global de receitas e despesas, com categorias personalizadas e formatação automática de valores em centavos.
+- Melhorias em contas, metas, faturas, recorrências, extrato e Dashboard na web, API e Android.
+
+### Correções
+- Importação de extratos com saldo atualizado uma vez por lançamento, comparação de duplicatas por conta ou cartão e suporte a aplicações e resgates na prévia.
+- Correções no acesso do Android e na disponibilidade dos arquivos web durante deploys.
+
+### Infraestrutura
+- Deploy contínuo da web e da API na VPS com Docker e verificações automatizadas.
+
 ## [1.12.14] (2026-08-17)
 
 Fix duplicate security headers causing mobile network error
