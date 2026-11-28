@@ -8,7 +8,6 @@ import { ConfigModule } from '@nestjs/config';
 import { CacheModule } from '@nestjs/cache-manager';
 import { CacheInterceptor } from '@nestjs/cache-manager';
 import { AppController } from './app.controller';
-import { AppService } from './app.service';
 import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -95,7 +94,6 @@ import { ResellerAuthModule } from './reseller-auth/reseller-auth.module';
   ],
   controllers: [AppController],
   providers: [
-    AppService,
     PrismaService,
     AdminGuard,
     AutoTransactionScheduler,

@@ -8,7 +8,7 @@ import { useCurrency } from '../../context/CurrencyContext';
 import { useAuth } from '../../context/AuthContext';
 import { useNetworkStatus } from '../../context/NetworkContext';
 import { offlineGoalQueue, OfflineGoal } from '../../services/offlineGoalQueue';
-import { parseCurrencyToNumber, formatCurrencyInput } from '../../utils/currencyUtils';
+import { parseCurrencyToNumber, formatCurrencyAmount, formatCurrencyInput } from '../../utils/currencyUtils';
 import { Goal } from '../../types';
 import * as Haptics from 'expo-haptics';
 
@@ -17,7 +17,7 @@ import * as Haptics from 'expo-haptics';
 export default function GoalsScreen() {
     const insets = useSafeAreaInsets();
     const { isPrivacyEnabled, togglePrivacy } = useTransactions();
-    const { formatCurrency, currencySymbol } = useCurrency();
+    const { formatCurrency, currencySymbol, locale } = useCurrency();
     const { user } = useAuth();
     const { isOnline } = useNetworkStatus();
     const [goals, setGoals] = useState<OfflineGoal[]>([]);
@@ -160,7 +160,7 @@ export default function GoalsScreen() {
     const openEditGoal = (goal: Goal) => {
         setEditingGoal(goal);
         setTitle(goal.title);
-        setTargetAmount(formatCurrencyInput(String(Math.round(goal.targetAmount * 100)), currencySymbol));
+        setTargetAmount(formatCurrencyAmount(goal.targetAmount, locale));
         setModalVisible(true);
     };
 
@@ -474,7 +474,7 @@ export default function GoalsScreen() {
                                 <Text className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-2">Valor Alvo ({currencySymbol})</Text>
                                 <TextInput
                                     value={targetAmount}
-                                    onChangeText={setTargetAmount}
+                                    onChangeText={(text) => setTargetAmount(formatCurrencyInput(text, locale))}
                                     keyboardType="numeric"
                                     className="w-full p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl font-bold text-slate-700 dark:text-slate-100"
                                     placeholder="0,00"
@@ -524,7 +524,7 @@ export default function GoalsScreen() {
                             <Text className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-2">Valor do Depósito ({currencySymbol})</Text>
                             <TextInput
                                 value={depositAmount}
-                                onChangeText={setDepositAmount}
+                                onChangeText={(text) => setDepositAmount(formatCurrencyInput(text, locale))}
                                 keyboardType="numeric"
                                 className="w-full p-4 bg-emerald-50 dark:bg-emerald-950/40 rounded-2xl font-black text-emerald-700 dark:text-emerald-300 text-xl text-center border border-emerald-100 placeholder:text-emerald-300"
                                 placeholder="0,00"

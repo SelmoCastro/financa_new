@@ -56,32 +56,9 @@ export class AutoTransactionScheduler {
 
     let notified = 0;
     for (const r of recorrentes) {
-      // Check if already notified this month for THIS recurring item
-      const existing = await this.prisma.notification.findFirst({
-        where: {
-          userId: r.userId,
-          type: 'ACTION_RECURRING',
-          metadata: {
-            path: ['recurringTransactionId'],
-            equals: r.id,
-          },
-          createdAt: {
-            gte: new Date(today.getFullYear(), today.getMonth(), 1),
-            lt: new Date(today.getFullYear(), today.getMonth() + 1, 1),
-          },
-        },
-      });
-
-      if (existing) {
-        this.logger.debug(
-          `  ⏭️ Skipping "${r.description}" — already notified this month`,
-        );
-        continue;
-      }
-
       const isIncome = r.type === 'INCOME';
       const rawAmount = decryptAmount(r.amount, this.encryption);
-      await this.notificationsService.create(r.userId, {
+      const notification = await this.notificationsService.createMonthlyAction(r.userId, {
         title: isIncome ? '📥 Receita Recorrente' : '💰 Despesa Recorrente',
         message: `"${r.description}" de ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(rawAmount)} ${isIncome ? 'prevista para hoje. Já recebeu?' : 'vence hoje. Já foi pago?'}`,
         type: 'ACTION_RECURRING',
@@ -95,7 +72,8 @@ export class AutoTransactionScheduler {
           categoryId: r.categoryId,
           creditCardId: r.creditCardId,
         },
-      });
+      }, { key: 'recurringTransactionId', id: r.id }, today);
+      if (!notification) continue;
 
       this.logger.log(
         `  🔔 Notified: "${r.description}" — R$ ${rawAmount.toFixed(2)}`,
@@ -141,29 +119,7 @@ export class AutoTransactionScheduler {
           : decryptAmount(inst.amountPerMonth, this.encryption);
 
       // Check if already notified this month for THIS installment
-      const existing = await this.prisma.notification.findFirst({
-        where: {
-          userId: inst.userId,
-          type: 'ACTION_INSTALLMENT',
-          metadata: {
-            path: ['installmentId'],
-            equals: inst.id,
-          },
-          createdAt: {
-            gte: new Date(today.getFullYear(), today.getMonth(), 1),
-            lt: new Date(today.getFullYear(), today.getMonth() + 1, 1),
-          },
-        },
-      });
-
-      if (existing) {
-        this.logger.debug(
-          `  ⏭️ Skipping installment "${inst.description}" — already notified`,
-        );
-        continue;
-      }
-
-      await this.notificationsService.create(inst.userId, {
+      const notification = await this.notificationsService.createMonthlyAction(inst.userId, {
         title: '💳 Parcela Cartão de Crédito',
         message: `Parcela ${nextInstallment}/${inst.installmentCount} de "${inst.description}" — ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(installmentAmount)} no cartão ${inst.creditCard.name}. ${inst.currentInstallment === 0 && inst.entryAmount ? '(Entrada + ' + (inst.installmentCount - 1) + 'x)' : ''}Já pagou?`,
         type: 'ACTION_INSTALLMENT',
@@ -178,7 +134,8 @@ export class AutoTransactionScheduler {
           categoryId: inst.categoryId,
           creditCardId: inst.creditCardId,
         },
-      });
+      }, { key: 'installmentId', id: inst.id }, today);
+      if (!notification) continue;
 
       this.logger.log(
         `  💳 Parcela ${nextInstallment}/${inst.installmentCount} "${inst.description}" — R$ ${installmentAmount.toFixed(2)}`,

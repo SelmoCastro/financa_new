@@ -36,12 +36,3 @@ export function parseFlexibleCurrency(value: string | number): number {
 
   return Number(normalized);
 }
-
-export function formatFlexibleCurrencyInput(value: string, locale: string): string {
-  const amount = parseFlexibleCurrency(value);
-  if (!value.trim() || !Number.isFinite(amount)) return value;
-  return amount.toLocaleString(locale, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}

@@ -52,12 +52,38 @@ O projeto possui:
 | Backend | NestJS 11, Prisma 5, PostgreSQL, JWT |
 | Frontend | React 19, Vite 6, TypeScript, Tailwind CSS 3 |
 | Mobile | Expo SDK 54, React Native 0.81, NativeWind |
-| IA | OpenRouter (Gemini 2.0 Flash) |
+| IA | OpenRouter (modelo configurável por ambiente) |
 | Infra | Nginx, PM2, Docker |
 
 ---
 
-## Pré-requisitos
+## Desenvolvimento com Docker
+
+Na raiz do repositório, copie o modelo para `.env` e preencha as duas chaves locais. Gere um valor diferente para cada chave com `openssl rand -hex 32` ou com o Docker.
+
+```bash
+cp .env.example .env
+docker run --rm node:22-bookworm-slim node -p "require('node:crypto').randomBytes(32).toString('hex')"
+```
+
+Depois de preencher o `.env`, inicie os serviços.
+
+```bash
+docker compose up --build --wait
+```
+
+- Web em [localhost:5173](http://localhost:5173).
+- API em [localhost:3000/health](http://localhost:3000/health) e Swagger em [localhost:3000/api/docs](http://localhost:3000/api/docs).
+- Metro em [localhost:8081/status](http://localhost:8081/status) para conectar um development build do app.
+- PostgreSQL acessível pelos serviços do Compose, com dados persistidos no volume `postgres_data`.
+
+Use `docker compose watch --no-up` para sincronizar alterações enquanto desenvolve e `docker compose down` para parar a pilha. Consulte o [guia de desenvolvimento](docs/finanza-ai/setup-development.md#docker-compose) para configurar o app no celular e atualizar o esquema do banco.
+
+---
+
+## Desenvolvimento sem Docker para a aplicação
+
+### Pré-requisitos
 
 - **Node.js 22**
 - **PostgreSQL** — local ou Docker (`cd backend && docker-compose up -d`)
@@ -155,6 +181,10 @@ npx expo start
 
 ---
 
+## Documentação técnica
+
+A documentação completa, organizada por arquitetura, API, banco, backend, frontend, mobile, deploy, segurança, testes e operação está em [`docs/finanza-ai/README.md`](docs/finanza-ai/README.md).
+
 ## Segurança
 
 O projeto usa autenticação JWT, refresh token, validação de DTOs, proteção CSRF, headers de segurança, controle de acesso por usuário e cuidados para evitar vazamento de dados sensíveis em logs.
@@ -192,3 +222,5 @@ cd ../mobile && npx expo-doctor
 <p align="center">
   Feito com ❤️ por <a href="https://github.com/SelmoCastro">Selmo Castro</a>
 </p>
+
+O deploy de produção após o CI de `master` está descrito no [guia da VPS Hostinger](deploy/README.md).

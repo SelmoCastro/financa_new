@@ -9,7 +9,7 @@ import { useToast } from '../../context/ToastContext';
 
 export const AccountsView: React.FC<{ isPrivacyEnabled: boolean; userPlan: string }> = ({ isPrivacyEnabled, userPlan }) => {
   const { addToast } = useToast();
-  const logic = useAccountsLogic(isPrivacyEnabled);
+  const logic = useAccountsLogic();
   const isAccountLimitReached = userPlan !== 'premium' && logic.accounts.length >= 1;
 
   const handleAddAccount = () => {
