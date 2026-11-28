@@ -1,6 +1,6 @@
 # Deploy na VPS Hostinger
 
-O workflow **Deploy VPS** publica frontend e API depois que o CI de `master` passa. A revisão precisa estar em `master`, branch protegida de produção. Para a primeira troca, execute o CI manualmente em `master`. Após validar a produção, configure a variável de repositório `FINANZA_DOCKER_AUTO_DEPLOY=true` para habilitar deploys por push. Reexecutar o CI de `master` também dispara uma nova tentativa. A publicação não depende da geração de um APK.
+O workflow **Deploy VPS** publica frontend e API depois que o CI de `master` passa. A revisão precisa estar em `master`, branch protegida de produção. Antes da primeira troca, execute manualmente **Deploy VPS** em `master` para testar o SSH do Actions. Em seguida, execute o **CI** manualmente em `master` para publicar. Após validar a produção, configure a variável de repositório `FINANZA_DOCKER_AUTO_DEPLOY=true` para habilitar deploys por push. Reexecutar o CI de `master` também dispara uma nova tentativa. A publicação não depende da geração de um APK.
 
 O GitHub usa o ambiente `production` e os segredos `VPS_HOST`, `VPS_SSH_KEY`, `VPS_USER` e, quando configurado, `VPS_SSH_PORT` (padrão 8443). O workflow fixa a chave pública SSH da VPS. Em uma troca de servidor ou da chave de host, atualize a chave fixada após verificar a identidade da VPS.
 
