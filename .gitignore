@@ -85,8 +85,12 @@ backend/src/budgets/budgets.service.spec.ts
 backend/src/prisma/prisma.service.spec.ts
 backend/test/
 
-# VPS deploy config (keep locally or in secrets)
-deploy/
+# Track deploy code while keeping local VPS credentials untracked.
+/deploy/*
+!/deploy/README.md
+!/deploy/compose.vps.yaml
+!/deploy/deploy-vps.sh
+!/deploy/route-finanza.py
 
 # Server docs that are reference-only
 backend/docs/

@@ -1,0 +1,113 @@
+name: Deploy VPS
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: finanza-vps-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       ((github.event.workflow_run.event == 'push' && vars.FINANZA_DOCKER_AUTO_DEPLOY == 'true') ||
+        github.event.workflow_run.event == 'workflow_dispatch') &&
+       github.event.workflow_run.head_branch == 'master' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER || 'root' }}
+      VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || '8443' }}
+      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+      EVENT_NAME: ${{ github.event_name }}
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Check VPS access or deploy the checked commit
+        id: deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            command='test "$(id -u)" = 0 && test -x /usr/local/sbin/finanza-deploy && docker compose version'
+          else
+            [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+            command="/usr/local/sbin/finanza-deploy $DEPLOY_SHA && if grep -qx '$DEPLOY_SHA' /opt/finanza-deploy/active; then echo FINANZA_SHA_ACTIVE; fi"
+          fi
+          umask 077
+          key=$(mktemp)
+          known_hosts=$(mktemp)
+          trap 'rm -f "$key" "$known_hosts" "$known_hosts.result"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" > "$key"
+          printf '%s\n' 'finanza-production ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICHMDere3pG0+bTky56xM0nN60Q/Wv4pZdYoV6K5jYdK' > "$known_hosts"
+          ssh -p "$VPS_SSH_PORT" -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o HostKeyAlias=finanza-production \
+            -o UserKnownHostsFile="$known_hosts" -o ConnectTimeout=15 \
+            -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
+            "$VPS_USER@$VPS_HOST" "$command" | tee "$known_hosts.result"
+          if grep -qx FINANZA_SHA_ACTIVE "$known_hosts.result"; then
+            printf 'active=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify public web, APK and authenticated API
+        if: steps.deploy.outputs.active == 'true'
+        env:
+          E2E_EMAIL: ${{ secrets.E2E_EMAIL }}
+          E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          web = "https://finanzaai.tech"
+          api = f"{web}/api/v1"
+
+          def request(url, data=None, token=None, method=None, read_json=False):
+              headers = {"Origin": web}
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              payload = json.dumps(data).encode() if data is not None else None
+              req = urllib.request.Request(url, data=payload, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as response:
+                      return json.load(response)["data"] if read_json else response.status
+              except urllib.error.HTTPError as error:
+                  raise SystemExit(f"{req.get_method()} {url} retornou HTTP {error.code}") from None
+
+          for path in ("/", "/legal/privacy.html", "/legal/terms.html"):
+              assert request(web + path) == 200
+
+          version = request(f"{api}/app/version", read_json=True)
+          version_host = request("https://api.finanzaai.tech/v1/app/version", read_json=True)
+          assert version == version_host and version["apkAvailable"]
+          apk_url = version["apkUrl"]
+          assert apk_url.startswith(web + "/downloads/")
+          assert request(apk_url, method="HEAD") == 200
+
+          email = os.environ.get("E2E_EMAIL")
+          password = os.environ.get("E2E_PASSWORD")
+          if not email or not password:
+              raise SystemExit("Credenciais da conta de teste E2E ausentes.")
+          auth = request(f"{api}/auth/login", {"email": email, "password": password}, read_json=True)
+          entries = request(f"{api}/transactions", token=auth["access_token"], read_json=True)
+          assert isinstance(entries, list)
+          print("HTTPS, páginas legais, APK, login e extrato verificados.")
+          PYTHON
