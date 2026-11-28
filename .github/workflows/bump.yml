@@ -17,6 +17,7 @@ on:
         type: string
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -67,15 +68,16 @@ jobs:
           const version = process.env.NEW_VERSION;
           const notes = (process.env.RELEASE_NOTES || '').trim() || 'Atualização de versão.';
 
-          for (const file of [
-            'package.json',
-            'backend/package.json',
-            'frontend/package.json',
-            'mobile/package.json',
-          ]) {
-            const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+          for (const prefix of ['', 'backend/', 'frontend/', 'mobile/']) {
+            const manifest = prefix + 'package.json';
+            const lockfile = prefix + 'package-lock.json';
+            const data = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+            const lock = JSON.parse(fs.readFileSync(lockfile, 'utf8'));
             data.version = version;
-            fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+            lock.version = version;
+            lock.packages[''].version = version;
+            fs.writeFileSync(manifest, JSON.stringify(data, null, 2) + '\n');
+            fs.writeFileSync(lockfile, JSON.stringify(lock, null, 2) + '\n');
           }
 
           const appFile = 'mobile/app.json';
@@ -116,9 +118,12 @@ jobs:
           node <<'NODE'
           const fs = require('fs');
           const version = JSON.parse(fs.readFileSync('package.json')).version;
-          const files = ['backend/package.json', 'frontend/package.json', 'mobile/package.json'];
-          for (const file of files) {
-            if (JSON.parse(fs.readFileSync(file)).version !== version) throw new Error(`${file} diverged`);
+          for (const prefix of ['', 'backend/', 'frontend/', 'mobile/']) {
+            const manifest = prefix + 'package.json';
+            const lockfile = prefix + 'package-lock.json';
+            const lock = JSON.parse(fs.readFileSync(lockfile, 'utf8'));
+            if (JSON.parse(fs.readFileSync(manifest, 'utf8')).version !== version) throw new Error(`${manifest} diverged`);
+            if (lock.version !== version || lock.packages[''].version !== version) throw new Error(`${lockfile} diverged`);
           }
           const app = JSON.parse(fs.readFileSync('mobile/app.json'));
           if (app.expo.version !== version || app.version !== version) throw new Error('app.json version diverged');
@@ -137,6 +142,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
           git add package.json backend/package.json frontend/package.json mobile/package.json \
+            package-lock.json backend/package-lock.json frontend/package-lock.json mobile/package-lock.json \
             mobile/app.json mobile/android/app/build.gradle \
             backend/src/version-meta.json CHANGELOG.md
           git commit -m "chore: prepare release v${VERSION}"
@@ -145,8 +151,7 @@ jobs:
             --base master \
             --head "$BRANCH" \
             --title "chore: prepare release v${VERSION}" \
-            --body $'## Release preparation\n- Synchronizes all package versions.\n- Synchronizes Expo version, Android versionCode, and Gradle versionName.\n- Updates backend version metadata and CHANGELOG.\n\nCI must pass before merge.'
-          # PRs created with GITHUB_TOKEN do not emit pull_request workflow runs.
-          # Dispatch CI explicitly so branch protection can evaluate the release PR.
-          gh workflow run CI --ref "$BRANCH"
+            --body $'## Release preparation\n- Synchronizes all package versions and lockfiles.\n- Synchronizes Expo version, Android versionCode, and Gradle versionName.\n- Updates backend version metadata and CHANGELOG.\n\nCI must pass before merge.'
+          # Dispatch CI explicitly so a bot-created PR can run checks without manual approval.
+          gh workflow run ci.yml --ref "$BRANCH"
           echo "CI dispatched for ${BRANCH}"

@@ -178,7 +178,11 @@ jobs:
 
           echo "🔗 Creating symlink..."
           ssh -p ${{ env.VPS_SSH_PORT }} -i ~/.ssh/deploy_key ${{ env.VPS_USER }}@${{ env.VPS_HOST }} << EOF
-            cp /tmp/finanza-${VER_NUM}.apk ${APK_DEST}
+            set -eu
+            staged=\$(mktemp "${APK_DEST}.XXXXXX")
+            trap 'rm -f "\$staged"' EXIT
+            install -m 0644 "/tmp/finanza-${VER_NUM}.apk" "\$staged"
+            mv -f "\$staged" "${APK_DEST}"
             ln -sf ${APK_DEST} /var/www/finanzaai.tech/downloads/Financa_new.apk
             rm /tmp/finanza-${VER_NUM}.apk
             echo "✅ APK deployed: ${APK_DEST}"
