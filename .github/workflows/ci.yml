@@ -80,6 +80,9 @@ jobs:
       - name: Frontend type check
         run: cd frontend && npx tsc --noEmit
 
+      - name: Frontend tests
+        run: cd frontend && node --test services/sessionApi.test.mjs utils/*.test.mjs
+
       - name: Frontend build
         run: cd frontend && npm run build
         # Build succeeds = no broken imports
@@ -89,3 +92,6 @@ jobs:
 
       - name: Mobile type check
         run: cd mobile && npx tsc --noEmit
+
+      - name: Mobile currency input tests
+        run: cd mobile && node --test utils/currencyUtils.test.mjs

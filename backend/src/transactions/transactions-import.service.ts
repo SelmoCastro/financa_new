@@ -400,7 +400,7 @@ export class TransactionsImportService {
           classificationRule: t.classificationRule || 30,
           categoryId: t.categoryId,
           categoryLegacy: t.categoryLegacy,
-          accountId: t.accountId,
+          accountId: t.type === 'EXPENSE' && t.creditCardId ? null : t.accountId,
           creditCardId: t.creditCardId,
           userId,
         }),
@@ -419,7 +419,7 @@ export class TransactionsImportService {
       // Atualizar saldo das contas
       const accountDeltas: Record<string, number> = {};
       for (const { source: t, amountValue } of normalizedTransactions) {
-        if (t.accountId) {
+        if (t.accountId && !(t.type === 'EXPENSE' && t.creditCardId)) {
           const adj =
             t.type === 'INCOME'
               ? amountValue

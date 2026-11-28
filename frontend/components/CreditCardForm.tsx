@@ -7,7 +7,7 @@ import { Account, CreditCard, ACCOUNT_TYPE_LABELS } from "../types";
 import api from "../services/api";
 import { useCurrency } from "../context/CurrencyContext";
 import { useToast } from "../context/ToastContext";
-import { formatCurrencyInput } from "../utils/currencyInput";
+import { formatCurrencyAmount, formatCurrencyInput } from "../utils/currencyInput";
 import { parseFlexibleCurrency } from "../utils/currency";
 
 interface CreditCardFormProps {
@@ -24,17 +24,10 @@ export const CreditCardForm: React.FC<CreditCardFormProps> = ({
   onClose,
 }) => {
   const [name, setName] = useState(cardToEdit?.name || "");
-  const [displayLimit, setDisplayLimit] = useState(() => {
-    if (cardToEdit?.limit !== undefined && cardToEdit.limit !== null) {
-      const val = (Number(cardToEdit.limit) * 100).toFixed(0);
-      const amount = parseInt(val) / 100;
-      return amount.toLocaleString("pt-BR", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      });
-    }
-    return "";
-  });
+  const { currencySymbol, locale } = useCurrency();
+  const [displayLimit, setDisplayLimit] = useState(() =>
+    cardToEdit?.limit != null ? formatCurrencyAmount(cardToEdit.limit, locale) : "",
+  );
   const [closingDay, setClosingDay] = useState(
     cardToEdit?.closingDay ? String(cardToEdit.closingDay) : "",
   );
@@ -44,7 +37,6 @@ export const CreditCardForm: React.FC<CreditCardFormProps> = ({
   const [accountId, setAccountId] = useState(cardToEdit?.accountId || "");
   const [isLoading, setIsLoading] = useState(false);
   const { addToast } = useToast();
-  const { currencySymbol, locale } = useCurrency();
 
   const handleLimitChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setDisplayLimit(formatCurrencyInput(e.target.value, locale));

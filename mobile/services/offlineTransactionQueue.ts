@@ -32,7 +32,7 @@ type OfflineTransactionTransferPayload = {
   destinationAccountId: string;
 };
 
-type OfflineTransactionPayload = OfflineTransactionCreatePayload | OfflineTransactionTransferPayload;
+export type OfflineTransactionPayload = OfflineTransactionCreatePayload | OfflineTransactionTransferPayload;
 
 type PendingCreateItem = {
   id: string;

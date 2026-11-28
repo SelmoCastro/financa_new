@@ -8,8 +8,8 @@ import { useImportLogic } from './useImportLogic';
 import { ImportStepUpload } from './ImportStepUpload';
 import { ImportStepReview } from './ImportStepReview';
 
-export const ImportOverlay: React.FC<ImportOverlayProps> = ({ onImportSuccess, onClose, accounts, creditCards, categories: propCategories }) => {
-    const logic = useImportLogic(propCategories, onImportSuccess, onClose);
+export const ImportOverlay: React.FC<ImportOverlayProps> = ({ onImportSuccess, onClose, accounts, creditCards, categories }) => {
+    const logic = useImportLogic(categories, onImportSuccess, onClose);
 
     return (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-md z-[200] flex items-center justify-center p-4 transition-all duration-300">
@@ -56,7 +56,7 @@ export const ImportOverlay: React.FC<ImportOverlayProps> = ({ onImportSuccess, o
                     <ImportStepReview
                         parsedTxs={logic.parsedTxs}
                         filteredTxs={logic.filteredTxs}
-                        categories={logic.categories}
+                        categories={categories}
                         filterMode={logic.filterMode}
                         rejectedCount={logic.rejectedCount}
                         isLoading={logic.isLoading}

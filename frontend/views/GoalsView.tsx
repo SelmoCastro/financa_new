@@ -9,6 +9,7 @@ import { useCurrency } from "../context/CurrencyContext";
 import { useLanguage } from "../context/LanguageContext";
 import { ReadOnlyBadge } from "../components/ReadOnlyBadge";
 import { parseFlexibleCurrency } from "../utils/currency";
+import { formatCurrencyAmount, formatCurrencyInput } from "../utils/currencyInput";
 import { useExceeding } from "../context/ExceedingContext";
 import {
   PlusCircle,
@@ -107,7 +108,6 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         await api.patch(`/goals/${editingGoal.id}`, {
           title: form.title,
           targetAmount: target,
-          currentAmount: current,
           deadline: form.deadline || undefined,
         });
         addToast(t("goals.saveSuccess"), "success");
@@ -143,27 +143,6 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     }
   };
 
-  const handleDeposit = async (goal: Goal) => {
-    const amountStr = prompt(t("goals.depositAmount"));
-    if (!amountStr) return;
-
-    const amount = parseFlexibleCurrency(amountStr);
-    if (isNaN(amount) || amount <= 0) {
-      addToast(t("goals.depositError"), "error");
-      return;
-    }
-
-    try {
-      const newAmount = goal.currentAmount + amount;
-      await api.patch(`/goals/${goal.id}`, { currentAmount: newAmount });
-      addToast(t("goals.depositSuccess"), "success");
-      fetchGoals();
-    } catch (error) {
-      console.error(error);
-      addToast(t("goals.depositError"), "error");
-    }
-  };
-
   const handleDelete = async (goal: Goal) => {
     if (!confirm(t("goals.deleteConfirm"))) return;
 
@@ -177,28 +156,12 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     }
   };
 
-  const formatInputCurrency = (value: string) => {
-    const digits = value.replace(/\D/g, "");
-    if (!digits) return "";
-    const amount = parseInt(digits) / 100;
-    return amount.toLocaleString(locale, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
-  };
-
   const openEditModal = (goal: Goal) => {
     setEditingGoal(goal);
     setForm({
       title: goal.title,
-      targetAmount: goal.targetAmount.toLocaleString(locale, {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      }),
-      currentAmount: goal.currentAmount.toLocaleString(locale, {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      }),
+      targetAmount: formatCurrencyAmount(goal.targetAmount, locale),
+      currentAmount: formatCurrencyAmount(goal.currentAmount, locale),
       deadline: goal.deadline ? toYYYYMMDD(goal.deadline) : "",
     });
     setIsModalOpen(true);
@@ -222,10 +185,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     }
 
     try {
-      const newAmount = selectedGoal.currentAmount + amount;
-      await api.patch(`/goals/${selectedGoal.id}`, {
-        currentAmount: newAmount,
-      });
+      await api.post(`/goals/${selectedGoal.id}/deposit`, { amount });
       addToast(t("goals.depositSuccess"), "success");
       setDepositModalOpen(false);
       fetchGoals();
@@ -478,7 +438,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       onChange={(e) =>
                         setForm({
                           ...form,
-                          targetAmount: formatInputCurrency(e.target.value),
+                          targetAmount: formatCurrencyInput(e.target.value, locale),
                         })
                       }
                     />
@@ -496,10 +456,11 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       className="w-full pl-12 pr-4 py-5 bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800 rounded-2xl font-black text-slate-700 dark:text-white focus:ring-4 focus:ring-cyan-500/10 focus:border-cyan-500 outline-none transition-all"
                       placeholder="0,00"
                       value={form.currentAmount}
+                      readOnly={Boolean(editingGoal)}
                       onChange={(e) =>
                         setForm({
                           ...form,
-                          currentAmount: formatInputCurrency(e.target.value),
+                          currentAmount: formatCurrencyInput(e.target.value, locale),
                         })
                       }
                     />
@@ -575,7 +536,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     placeholder="0,00"
                     value={depositAmount}
                     onChange={(e) =>
-                      setDepositAmount(formatInputCurrency(e.target.value))
+                      setDepositAmount(formatCurrencyInput(e.target.value, locale))
                     }
                   />
                 </div>

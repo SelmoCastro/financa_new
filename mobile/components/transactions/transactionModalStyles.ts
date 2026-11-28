@@ -1,0 +1,425 @@
+import { Platform, StyleSheet } from 'react-native';
+
+export const styles = StyleSheet.create({
+    overlay: {
+        flex: 1,
+        justifyContent: 'flex-end',
+        backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    },
+    modalContent: {
+        backgroundColor: 'white',
+        borderTopLeftRadius: 32,
+        borderTopRightRadius: 32,
+        height: '90%',
+        width: '100%',
+    },
+    header: {
+        paddingHorizontal: 24,
+        paddingVertical: 20,
+        borderBottomWidth: 1,
+        borderBottomColor: '#f1f5f9',
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+    },
+    headerTitle: {
+        fontSize: 20,
+        fontWeight: 'bold',
+        color: '#1e293b',
+    },
+    headerSubtitle: {
+        fontSize: 12,
+        color: '#64748b',
+    },
+    closeButton: {
+        padding: 8,
+        backgroundColor: '#f8fafc',
+        borderRadius: 999,
+    },
+    scrollView: {
+        padding: 24,
+    },
+    scrollContent: {
+        gap: 20,
+        paddingBottom: 40,
+    },
+    toggleContainer: {
+        flexDirection: 'row',
+        backgroundColor: '#f1f5f9',
+        padding: 6,
+        borderRadius: 16,
+    },
+    toggleButton: {
+        flex: 1,
+        paddingVertical: 12,
+        alignItems: 'center',
+        borderRadius: 12,
+    },
+    toggleButtonActive: {
+        backgroundColor: 'white',
+        ...Platform.select({
+            ios: {
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.05,
+                shadowRadius: 4,
+            },
+            android: {
+                elevation: 2,
+            },
+        }),
+    },
+    toggleText: {
+        fontSize: 10,
+        fontWeight: '900',
+        textTransform: 'uppercase',
+        letterSpacing: 1.25,
+    },
+    textExpense: { color: '#e11d48' },
+    textIncome: { color: '#059669' },
+    textTransfer: { color: '#0284c7' },
+    textInactive: { color: '#64748b' },
+    inputSection: {
+        gap: 4,
+    },
+    sectionLabel: {
+        fontSize: 10,
+        fontWeight: '900',
+        color: '#94a3b8',
+        textTransform: 'uppercase',
+        letterSpacing: 1.25,
+        marginLeft: 4,
+    },
+    input: {
+        width: '100%',
+        paddingHorizontal: 20,
+        paddingVertical: 16,
+        backgroundColor: '#f8fafc',
+        borderRadius: 16,
+        fontWeight: '500',
+        color: '#334155',
+        fontSize: 16,
+    },
+    amountInput: {
+        fontWeight: '900',
+        color: '#1e293b',
+    },
+    row: {
+        flexDirection: 'row',
+        gap: 16,
+    },
+    datePickerWrapper: {
+        borderRadius: 16,
+        overflow: 'hidden',
+    },
+    datePickerButton: {
+        width: '100%',
+        paddingHorizontal: 20,
+        paddingVertical: 16,
+        backgroundColor: '#f8fafc',
+    },
+    dateText: {
+        fontWeight: '500',
+        color: '#334155',
+        fontSize: 16,
+    },
+    chipScroll: {
+        flexDirection: 'row',
+        gap: 8,
+    },
+    chipWrapper: {
+        borderRadius: 12,
+        overflow: 'hidden',
+        backgroundColor: '#f8fafc',
+        borderWidth: 1,
+        borderColor: '#f8fafc',
+    },
+    chipActive: {
+        backgroundColor: '#4f46e5',
+        borderColor: '#4f46e5',
+    },
+    chipActivePurple: {
+        backgroundColor: '#9333ea',
+        borderColor: '#9333ea',
+    },
+    chip: {
+        paddingHorizontal: 16,
+        paddingVertical: 12,
+    },
+    chipRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    chipText: {
+        fontWeight: 'bold',
+        fontSize: 12,
+        color: '#475569',
+    },
+    chipTextActive: {
+        color: 'white',
+    },
+    fixedToggleWrapper: {
+        borderRadius: 16,
+        overflow: 'hidden',
+        marginBottom: 24,
+    },
+    fixedToggle: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        padding: 16,
+        backgroundColor: '#f8fafc',
+        borderWidth: 1,
+        borderColor: '#f1f5f9',
+    },
+    checkbox: {
+        width: 24,
+        height: 24,
+        borderRadius: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 2,
+        backgroundColor: 'white',
+        borderColor: '#e2e8f0',
+    },
+    checkboxActive: {
+        backgroundColor: '#4f46e5',
+        borderColor: '#4f46e5',
+    },
+    fixedTitle: {
+        fontSize: 14,
+        fontWeight: 'bold',
+        color: '#334155',
+    },
+    fixedSubtitle: {
+        fontSize: 12,
+        color: '#94a3b8',
+        fontWeight: '500',
+    },
+    shareHint: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 6,
+        paddingHorizontal: 4,
+    },
+    shareHintText: {
+        fontSize: 11,
+        color: '#64748b',
+        fontWeight: '500',
+    },
+    footer: {
+        padding: 24,
+        borderTopWidth: 1,
+        borderTopColor: '#f1f5f9',
+        backgroundColor: 'white',
+        paddingBottom: 40,
+    },
+    saveButtonContainer: {
+        borderRadius: 16,
+        overflow: 'hidden',
+        ...Platform.select({
+            ios: {
+                shadowOffset: { width: 0, height: 4 },
+                shadowOpacity: 0.15,
+                shadowRadius: 8,
+            },
+            android: {
+                elevation: 6,
+            },
+        }),
+    },
+    bgExpense: {
+        backgroundColor: '#f43f5e',
+        shadowColor: '#fecdd3',
+    },
+    bgIncome: {
+        backgroundColor: '#10b981',
+        shadowColor: '#a7f3d0',
+    },
+    bgTransfer: {
+        backgroundColor: '#0ea5e9',
+        shadowColor: '#bae6fd',
+    },
+    saveButton: {
+        width: '100%',
+        paddingVertical: 16,
+        alignItems: 'center',
+    },
+    saveButtonText: {
+        color: 'white',
+        fontWeight: '900',
+        fontSize: 14,
+        textTransform: 'uppercase',
+        letterSpacing: 1.25,
+    },
+    loadingOpacity: {
+        opacity: 0.7,
+    },
+    verticalCategoryList: {
+        gap: 16,
+        marginTop: 8,
+    },
+    categoryGroup: {
+        gap: 8,
+    },
+    groupLabel: {
+        fontSize: 12,
+        fontWeight: '900',
+        color: '#475569',
+        backgroundColor: '#f1f5f9',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 8,
+        alignSelf: 'flex-start',
+    },
+    groupItems: {
+        gap: 6,
+    },
+    categoryListItem: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 16,
+        paddingVertical: 14,
+        backgroundColor: '#f8fafc',
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: '#f1f5f9',
+    },
+    categoryListItemActive: {
+        backgroundColor: '#4f46e5',
+        borderColor: '#4f46e5',
+    },
+    categoryListItemText: {
+        fontSize: 14,
+        fontWeight: '600',
+        color: '#334155',
+    },
+    categoryListItemTextActive: {
+        color: 'white',
+    },
+    selectInput: {
+        backgroundColor: '#f8fafc',
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: '#e2e8f0',
+        paddingHorizontal: 16,
+        paddingVertical: 14,
+    },
+    selectInputActive: {
+        borderColor: '#4f46e5',
+        borderBottomLeftRadius: 0,
+        borderBottomRightRadius: 0,
+    },
+    selectInputContent: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+    },
+    selectInputLabelRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+    },
+    selectInputText: {
+        fontSize: 15,
+        fontWeight: '600',
+        color: '#1e293b',
+    },
+    selectInputPlaceholder: {
+        color: '#94a3b8',
+        fontWeight: '500',
+    },
+    dropdownContainer: {
+        backgroundColor: 'white',
+        borderWidth: 1,
+        borderColor: '#e2e8f0',
+        borderTopWidth: 0,
+        borderBottomLeftRadius: 16,
+        borderBottomRightRadius: 16,
+        maxHeight: 300,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.1,
+        shadowRadius: 8,
+        elevation: 999,
+        zIndex: 999,
+        position: 'absolute',
+        top: '100%',
+        left: 0,
+        right: 0,
+    },
+    dropdownScroll: {
+        padding: 8,
+    },
+    dropdownGroup: {
+        marginBottom: 12,
+    },
+    dropdownGroupLabel: {
+        fontSize: 10,
+        fontWeight: '900',
+        color: '#94a3b8',
+        textTransform: 'uppercase',
+        letterSpacing: 1,
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+    },
+    dropdownItem: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        borderRadius: 10,
+    },
+    dropdownItemActive: {
+        backgroundColor: '#f0f7ff',
+    },
+    dropdownItemText: {
+        fontSize: 14,
+        fontWeight: '500',
+        color: '#475569',
+    },
+    dropdownItemTextActive: {
+        color: '#4f46e5',
+        fontWeight: '700',
+    },
+    selectWrapper: {
+        backgroundColor: '#f8fafc',
+        borderRadius: 16,
+        padding: 8,
+    },
+    horizontalChips: {
+        gap: 8,
+    },
+    smallChip: {
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        backgroundColor: 'white',
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: '#e2e8f0',
+    },
+    smallChipActive: {
+        backgroundColor: '#4f46e5',
+        borderColor: '#4f46e5',
+    },
+    smallChipActivePurple: {
+        backgroundColor: '#9333ea',
+        borderColor: '#9333ea',
+    },
+    smallChipActiveGreen: {
+        backgroundColor: '#10b981',
+        borderColor: '#10b981',
+    },
+    smallChipText: {
+        fontSize: 12,
+        fontWeight: '700',
+        color: '#64748b',
+    },
+    smallChipTextActive: {
+        color: 'white',
+    },
+});

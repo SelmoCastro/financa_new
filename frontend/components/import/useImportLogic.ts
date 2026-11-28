@@ -1,6 +1,7 @@
 /**
  * Arquivo de suporte do frontend ligado a componentes reutilizáveis da interface; mantém comportamento ou tipagem reutilizável.
  */
+import { parseFlexibleCurrency } from '../../utils/currency';
 import { useState, useRef, useEffect } from 'react';
 import api from '../../services/api';
 import { Category } from '../../types';
@@ -23,7 +24,6 @@ interface UseImportLogicReturn {
     filterMode: FilterMode;
     receiptPreviewUrl: string | null;
     parsedTxs: ParsedTransaction[];
-    categories: Category[];
     rejectedCount: number;
     filteredTxs: ParsedTransaction[];
     fileInputRef: React.RefObject<HTMLInputElement | null>;
@@ -47,7 +47,7 @@ interface UseImportLogicReturn {
 }
 
 export function useImportLogic(
-    propCategories: Category[],
+    categories: Category[],
     onImportSuccess: () => void,
     onClose: () => void,
 ): UseImportLogicReturn {
@@ -64,13 +64,6 @@ export function useImportLogic(
     const fileInputRef = useRef<HTMLInputElement>(null);
     const abortControllerRef = useRef<AbortController | null>(null);
     const receiptPreviewUrlRef = useRef<string | null>(null);
-
-    const [categories, setCategories] = useState<Category[]>(propCategories || []);
-    useEffect(() => {
-        api.get<Category[]>('/categories')
-            .then(res => setCategories(res.data))
-            .catch(() => setCategories(propCategories || []));
-    }, [propCategories]);
 
     // Cleanup: revoke object URL and abort pending requests on unmount ONLY
     useEffect(() => {
@@ -277,12 +270,8 @@ export function useImportLogic(
         setParsedTxs(prev => prev.map(t => t.id === id ? { ...t, categoryId: newCatId, categoryLegacy: cat?.name || 'Outros' } : t));
     };
 
-    const updateAmount = (id: string, rawValue: string) => {
-        const cleaned = rawValue.replace(/[^0-9.,]/g, '').replace(',', '.');
-        const amount = parseFloat(cleaned);
-        if (!isNaN(amount) && amount >= 0) {
-            setParsedTxs(prev => prev.map(t => t.id === id ? { ...t, amount } : t));
-        }
+    const updateAmount = (id: string, amountInput: string) => {
+        setParsedTxs(prev => prev.map(t => t.id === id ? { ...t, amountInput } : t));
     };
 
     const filteredTxs = parsedTxs.filter(tx => {
@@ -302,8 +291,18 @@ export function useImportLogic(
     };
 
     const handleSubmit = async () => {
-        const selectedTxs = parsedTxs.filter(t => t.selected);
+        const selectedTxs = parsedTxs.filter(t => t.selected).map((transaction) => {
+            if (transaction.amountInput === undefined) return { ...transaction, amount: Number(transaction.amount) };
+            const amount = parseFlexibleCurrency(transaction.amountInput);
+            const isOutgoingTransfer = transaction.type === 'TRANSFER' && transaction.amount < 0;
+            return { ...transaction, amount: isOutgoingTransfer ? -amount : amount };
+        });
         if (selectedTxs.length === 0 || !accountId) return;
+        if (selectedTxs.some(t => !Number.isFinite(t.amount) ||
+            (t.type === 'TRANSFER' ? t.amount === 0 : t.amount <= 0))) {
+            alert('Informe um valor maior que zero para cada lançamento selecionado.');
+            return;
+        }
         setIsLoading(true);
         const rejectedFitIds = parsedTxs
             .filter(t => !t.selected && t.fitId)
@@ -334,7 +333,7 @@ export function useImportLogic(
 
     return {
         step, file, accountId, creditCardId, isLoading, aiStatus, importMode,
-        filterMode, receiptPreviewUrl, parsedTxs, categories, rejectedCount, filteredTxs,
+        filterMode, receiptPreviewUrl, parsedTxs, rejectedCount, filteredTxs,
         fileInputRef, setFile, setAccountId, setCreditCardId, setImportMode, setFilterMode,
         setParsedTxs, setStep, processFile, switchMode, toggleSelect, updateCategory,
         updateAmount, handleSelectAll, handleSubmit, handleFileChange, handleDragOver, handleDrop,

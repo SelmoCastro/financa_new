@@ -1,14 +1,13 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
     View, Text, ScrollView, RefreshControl, Alert,
-    Pressable, Modal, TextInput, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform, Linking, DeviceEventEmitter
+    Pressable, StyleSheet, ActivityIndicator, Linking, DeviceEventEmitter
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import { getCategoryEmoji } from '../../utils/categoryIcons';
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect } from 'expo-router';
 import api from '../../services/api';
-import { parseCurrencyToNumber, formatCurrencyInput } from '../../utils/currencyUtils';
+import { parseCurrencyToNumber, formatCurrencyAmount, formatCurrencyInput } from '../../utils/currencyUtils';
 import { Account, CreditCard } from '../../types';
 import { BankIcon } from '../../components/BankIcon';
 import { useCurrency } from '../../context/CurrencyContext';
@@ -18,29 +17,18 @@ import { useOfflineActionGuard } from '../../hooks/useOfflineActionGuard';
 import { invoiceService, InvoiceDTO } from '../../services/invoiceService';
 import { creditCardService, CreditCardInstallmentDTO } from '../../services/creditCardService';
 import { offlineTransactionQueue } from '../../services/offlineTransactionQueue';
+import { AccountFormModal, CreditCardFormModal } from '../../components/accounts/AccountFormModals';
+import { CardInvoiceSection } from '../../components/accounts/CardInvoiceSection';
+import { InstallmentPurchaseModal, type PurchaseCategory } from '../../components/accounts/InstallmentPurchaseModal';
+import { ACCOUNT_TYPE_LABELS, BANKS } from '../../components/accounts/accountOptions';
 
 
-
-const BANKS = [
-    'Nubank', 'Itaú', 'Bradesco', 'Banco do Brasil', 'Santander',
-    'Caixa Econômica', 'Inter', 'C6 Bank', 'Sicredi', 'BTG Pactual',
-    'XP Investimentos', 'PicPay', 'Mercado Pago', 'Carteira (Físico)', 'Outros'
-];
-
-const ACCOUNT_TYPES = ['CHECKING', 'SAVINGS', 'INVESTMENT', 'CASH', 'OTHER'];
-const ACCOUNT_TYPE_LABELS: Record<string, string> = {
-    CHECKING: 'Conta Corrente',
-    SAVINGS: 'Poupança',
-    INVESTMENT: 'Investimentos',
-    CASH: 'Dinheiro',
-    OTHER: 'Outro',
-};
 
 export default function AccountsScreen() {
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [creditCards, setCreditCards] = useState<CreditCard[]>([]);
     const [loading, setLoading] = useState(true);
-    const { formatCurrency, currency } = useCurrency();
+    const { formatCurrency, locale } = useCurrency();
     const { t, language } = useLanguage();
     const { user } = useAuth();
     const { ensureOnline } = useOfflineActionGuard();
@@ -81,26 +69,9 @@ export default function AccountsScreen() {
     const [ccClosingDay, setCcClosingDay] = useState('');
     const [ccDueDay, setCcDueDay] = useState('');
     const [ccAccountId, setCcAccountId] = useState('');
-    // Cartão: nova compra modal
-    const [purchaseModal, setPurchaseModal] = useState(false);
-    const [purchaseCardId, setPurchaseCardId] = useState('');
-    const [purchaseCardLimit, setPurchaseCardLimit] = useState(0);
-    const [purchaseCardUsed, setPurchaseCardUsed] = useState(0);
-    const [purchaseDesc, setPurchaseDesc] = useState('');
-    const [purchaseTotal, setPurchaseTotal] = useState('');
-    const [purchaseInstallments, setPurchaseInstallments] = useState('1');
-    const [purchaseEntry, setPurchaseEntry] = useState('');
-    const [purchaseDueDay, setPurchaseDueDay] = useState('');
-    const [purchaseAccountId, setPurchaseAccountId] = useState('');
-    const [purchaseCategoryId, setPurchaseCategoryId] = useState('');
-    const [categories, setCategories] = useState<any[]>([]);
-    const [isCategoryPickerOpen, setIsCategoryPickerOpen] = useState(false);
-    const [isPurchaseAccountPickerOpen, setIsPurchaseAccountPickerOpen] = useState(false);
-    const [savingPurchase, setSavingPurchase] = useState(false);
+    const [purchaseCard, setPurchaseCard] = useState<{ card: CreditCard; usedLimit: number } | null>(null);
+    const [categories, setCategories] = useState<PurchaseCategory[]>([]);
     const [invoiceRefreshKey, setInvoiceRefreshKey] = useState(0);
-    // Custom installment values
-    const [useCustomValues, setUseCustomValues] = useState(false);
-    const [installmentAmounts, setInstallmentAmounts] = useState<string[]>([]);
 
     // Parcelas
     const [installments, setInstallments] = useState<Record<string, CreditCardInstallmentDTO[]>>({});
@@ -229,7 +200,7 @@ export default function AccountsScreen() {
         setEditAccount(acc);
         setEditName(acc.name);
         setEditType(acc.type);
-        setEditBalance(formatCurrencyInput(String(Math.round(Number(acc.balance) * 100)), currency));
+        setEditBalance(formatCurrencyAmount(acc.balance, locale));
         setEditModal(true);
     };
 
@@ -241,7 +212,6 @@ export default function AccountsScreen() {
             await api.patch(`/accounts/${editAccount.id}`, {
                 name: editName.trim(),
                 type: editType,
-                balance: parseCurrencyToNumber(editBalance),
             });
             setEditModal(false);
             await fetchData();
@@ -283,7 +253,7 @@ export default function AccountsScreen() {
     const openEditCc = (card: CreditCard) => {
         setEditCc(card);
         setCcName(card.name);
-        setCcLimit(String(card.limit));
+        setCcLimit(formatCurrencyAmount(card.limit, locale));
         setCcClosingDay(String(card.closingDay));
         setCcDueDay(String(card.dueDay));
         setCcAccountId(card.accountId || '');
@@ -300,7 +270,7 @@ export default function AccountsScreen() {
         try {
             const payload = {
                 name: ccName.trim(),
-                limit: Number(ccLimit.replace(',', '.')),
+                limit: parseCurrencyToNumber(ccLimit),
                 closingDay: Number(ccClosingDay),
                 dueDay: Number(ccDueDay),
                 accountId: ccAccountId || null
@@ -506,7 +476,7 @@ export default function AccountsScreen() {
 
                             {/* Nova compra no cartão */}
                             <Pressable
-                                onPress={() => { setPurchaseCardId(cc.id); setPurchaseCardLimit(Number(cc.limit) || 0); setPurchaseCardUsed(Number(invoiceData[cc.id]?.totalAmount) || 0); setPurchaseDesc(''); setPurchaseTotal(''); setPurchaseInstallments('1'); setPurchaseEntry(''); setPurchaseDueDay(String(cc.dueDay || 10)); setPurchaseAccountId(''); setPurchaseCategoryId(''); setUseCustomValues(false); setInstallmentAmounts([]); setPurchaseModal(true); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
+                                onPress={() => { setPurchaseCard({ card: cc, usedLimit: Number(invoiceData[cc.id]?.totalAmount) || 0 }); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
                                 style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 8, backgroundColor: '#9333ea', borderRadius: 10, paddingVertical: 8 }}
                             >
                                 <MaterialIcons name="add-shopping-cart" size={16} color="white" />
@@ -523,7 +493,7 @@ export default function AccountsScreen() {
                                   </Pressable>
                                 </View>
                               </View>
-                              <CardInvoiceSection creditCardId={cc.id} creditCardName={cc.name} accounts={accounts} refreshKey={invoiceRefreshKey} />
+                              <CardInvoiceSection creditCardId={cc.id} accounts={accounts} refreshKey={invoiceRefreshKey} />
                             </View>
 
                             {/* Parcelas Ativas */}
@@ -591,7 +561,7 @@ export default function AccountsScreen() {
                 saving={saving}
                 onCancel={() => setCreateModal(false)}
                 onSave={handleCreate}
-                formatCurrencyInput={(v: string) => formatCurrencyInput(v, currency)}
+                formatCurrencyInput={(v: string) => formatCurrencyInput(v, locale)}
             />
 
             {/* ---- Modal EDITAR ---- */}
@@ -600,11 +570,11 @@ export default function AccountsScreen() {
                 title="Editar Conta"
                 name={editName} setName={setEditName}
                 type={editType} setType={setEditType}
-                balance={editBalance} setBalance={setEditBalance}
+                balance={editBalance} setBalance={setEditBalance} readOnlyBalance
                 saving={saving}
                 onCancel={() => setEditModal(false)}
                 onSave={handleEdit}
-                formatCurrencyInput={(v: string) => formatCurrencyInput(v, currency)}
+                formatCurrencyInput={(v: string) => formatCurrencyInput(v, locale)}
             />
 
             {/* ---- Modal CARTÃO ---- */}
@@ -620,797 +590,26 @@ export default function AccountsScreen() {
                 saving={saving}
                 onCancel={() => setCcModal(false)}
                 onSave={handleSaveCc}
-                formatCurrencyInput={(v: string) => formatCurrencyInput(v, currency)}
+                formatCurrencyInput={(v: string) => formatCurrencyInput(v, locale)}
             />
 
-            {/* ---- Modal NOVA COMPRA PARCELADA ---- */}
-            <Modal visible={purchaseModal} animationType="slide" transparent onRequestClose={() => setPurchaseModal(false)}>
-                <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' }}>
-                    <View style={{ backgroundColor: 'white', borderTopLeftRadius: 32, borderTopRightRadius: 32, maxHeight: '90%' }}>
-                        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 24, paddingBottom: 40 }}>
-                            <View style={{ width: 40, height: 4, backgroundColor: '#e2e8f0', borderRadius: 99, alignSelf: 'center', marginBottom: 20 }} />
-                            <Text style={{ fontSize: 20, fontWeight: '900', color: '#1e293b', marginBottom: 20 }}>Nova Compra Parcelada</Text>
-
-                            {/* Descrição */}
-                            <Text style={styles.label}>Descrição</Text>
-                            <TextInput
-                                style={styles.input}
-                                placeholder="Ex: Notebook, Geladeira..."
-                                placeholderTextColor="#94a3b8"
-                                value={purchaseDesc}
-                                onChangeText={setPurchaseDesc}
-                            />
-
-                            {/* Valor total */}
-                            <Text style={styles.label}>Valor Total (R$)</Text>
-                            <TextInput
-                                style={styles.input}
-                                placeholder="0,00"
-                                placeholderTextColor="#94a3b8"
-                                keyboardType="numeric"
-                                value={purchaseTotal}
-                                onChangeText={(v) => setPurchaseTotal(formatCurrencyInput(v, currency))}
-                            />
-                            {purchaseCardLimit > 0 && (() => {
-                                const currentTotal = purchaseTotal ? parseCurrencyToNumber(purchaseTotal) : 0;
-                                const availableLimit = purchaseCardLimit - purchaseCardUsed;
-                                const overLimit = (purchaseCardUsed + currentTotal) > purchaseCardLimit;
-                                return (
-                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: -10, marginBottom: 8 }}>
-                                        <Text style={{ fontSize: 11, color: overLimit ? '#ef4444' : '#94a3b8', fontWeight: '600' }}>
-                                            Disponível: {formatCurrency(availableLimit - currentTotal)} / {formatCurrency(purchaseCardLimit)}
-                                        </Text>
-                                        {overLimit && <Text style={{ fontSize: 11, color: '#ef4444', fontWeight: '700' }}>Excede o limite!</Text>}
-                                    </View>
-                                );
-                            })()}
-
-                            {/* Parcelas */}
-                            <View style={{ flexDirection: 'row', gap: 12 }}>
-                                <View style={{ flex: 1 }}>
-                                    <Text style={styles.label}>N° Parcelas</Text>
-                                    <TextInput
-                                        style={styles.input}
-                                        placeholder="1"
-                                        placeholderTextColor="#94a3b8"
-                                        keyboardType="numeric"
-                                        value={purchaseInstallments}
-                                        onChangeText={setPurchaseInstallments}
-                                    />
-                                </View>
-                                <View style={{ flex: 1 }}>
-                                    <Text style={styles.label}>Dia Venc.</Text>
-                                    <View style={[styles.input, { justifyContent: 'center', backgroundColor: '#f1f5f9' }]}>
-                                        <Text style={{ fontSize: 15, fontWeight: '600', color: '#64748b' }}>
-                                            Dia {purchaseDueDay} <Text style={{ fontSize: 11, color: '#94a3b8' }}>(do cartão)</Text>
-                                        </Text>
-                                    </View>
-                                </View>
-                            </View>
-
-                            {/* Entrada */}
-                            <Text style={styles.label}>Entrada (opcional)</Text>
-                            <Text style={{ fontSize: 11, color: '#94a3b8', marginTop: -10, marginBottom: 4 }}>Deixe 0 se não houver entrada</Text>
-                            <TextInput
-                                style={styles.input}
-                                placeholder="0,00"
-                                placeholderTextColor="#94a3b8"
-                                keyboardType="numeric"
-                                value={purchaseEntry}
-                                onChangeText={(v) => setPurchaseEntry(formatCurrencyInput(v, currency))}
-                            />
-
-                            {/* Valores por parcela */}
-                            {parseInt(purchaseInstallments) > 1 && (
-                                <View style={{ marginTop: 8 }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                                        <Text style={[styles.label, { marginBottom: 0 }]}>Valor por parcela</Text>
-                                        <Pressable
-                                            onPress={() => {
-                                                const newVal = !useCustomValues;
-                                                setUseCustomValues(newVal);
-                                                if (!newVal) {
-                                                    setInstallmentAmounts([]);
-                                                } else {
-                                                    const count = parseInt(purchaseInstallments) || 1;
-                                                    const totalNum = purchaseTotal ? parseCurrencyToNumber(purchaseTotal) : 0;
-                                                    const equalShare = count > 0 ? totalNum / count : 0;
-                                                    setInstallmentAmounts(
-                                                        Array.from({ length: count }, () => formatCurrency(equalShare))
-                                                    );
-                                                }
-                                            }}
-                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                                        >
-                                            <View style={{
-                                                width: 18, height: 18, borderRadius: 4, borderWidth: 2,
-                                                borderColor: useCustomValues ? '#4f46e5' : '#cbd5e1',
-                                                backgroundColor: useCustomValues ? '#4f46e5' : 'white',
-                                                alignItems: 'center', justifyContent: 'center'
-                                            }}>
-                                                {useCustomValues && <MaterialIcons name="check" size={12} color="white" />}
-                                            </View>
-                                            <Text style={{ fontSize: 12, color: '#64748b', fontWeight: '600' }}>Personalizar</Text>
-                                        </Pressable>
-                                    </View>
-                                    {useCustomValues && (() => {
-                                        const count = parseInt(purchaseInstallments) || 1;
-                                        const totalNum = purchaseTotal ? parseCurrencyToNumber(purchaseTotal) : 0;
-                                        const sumValues = installmentAmounts.reduce((acc, v) => acc + (v ? parseCurrencyToNumber(v) : 0), 0);
-                                        const diff = Math.abs(sumValues - totalNum);
-                                        return (
-                                            <View>
-                                                {Array.from({ length: count }, (_, i) => (
-                                                    <View key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                                                        <Text style={{ fontSize: 13, color: '#64748b', fontWeight: '600', width: 50 }}>
-                                                            {i + 1}ª parcela
-                                                        </Text>
-                                                        <TextInput
-                                                            style={[styles.input, { flex: 1, marginBottom: 0 }]}
-                                                            placeholder="0,00"
-                                                            placeholderTextColor="#94a3b8"
-                                                            keyboardType="numeric"
-                                                            value={installmentAmounts[i] || ''}
-                                                            onChangeText={(v) => {
-                                                                const newAmounts = [...installmentAmounts];
-                                                                newAmounts[i] = formatCurrencyInput(v, currency);
-                                                                setInstallmentAmounts(newAmounts);
-                                                            }}
-                                                        />
-                                                    </View>
-                                                ))}
-                                                {count > 0 && (
-                                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-                                                        <Text style={{ fontSize: 12, color: diff > 0.02 ? '#ef4444' : '#22c55e', fontWeight: '600' }}>
-                                                            Soma: {formatCurrency(sumValues)}
-                                                        </Text>
-                                                        <Text style={{ fontSize: 12, color: diff > 0.02 ? '#ef4444' : '#22c55e', fontWeight: '600' }}>
-                                                            {diff > 0.02 ? `Falta ${formatCurrency(totalNum - sumValues)}` : '✓ Valores conferem'}
-                                                        </Text>
-                                                    </View>
-                                                )}
-                                            </View>
-                                        );
-                                    })()}
-                                </View>
-                            )}
-
-                            {/* Categoria */}
-                            <Text style={styles.label}>Categoria (opcional)</Text>
-                            <Pressable
-                                onPress={() => { setIsCategoryPickerOpen(true); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                style={{ backgroundColor: '#f8fafc', borderRadius: 12, borderWidth: 1.5, borderColor: purchaseCategoryId ? '#4f46e5' : '#e2e8f0', paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}
-                            >
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                    <MaterialIcons name="category" size={18} color={purchaseCategoryId ? '#4f46e5' : '#94a3b8'} />
-                                    <Text style={{ fontSize: 15, fontWeight: '600', color: purchaseCategoryId ? '#1e293b' : '#94a3b8' }}>
-                                        {purchaseCategoryId ? (categories.find((c: any) => c.id === purchaseCategoryId)?.name || 'Categoria') : 'Sem categoria'}
-                                    </Text>
-                                </View>
-                                <MaterialIcons name="expand-more" size={20} color="#64748b" />
-                            </Pressable>
-
-                            {/* Conta para Débito */}
-                            <Text style={styles.label}>Conta para Débito (opcional)</Text>
-                            <Pressable
-                                onPress={() => { setIsPurchaseAccountPickerOpen(true); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                style={{ backgroundColor: '#f8fafc', borderRadius: 12, borderWidth: 1.5, borderColor: purchaseAccountId ? '#4f46e5' : '#e2e8f0', paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}
-                            >
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                    <MaterialIcons name="account-balance" size={18} color={purchaseAccountId ? '#4f46e5' : '#94a3b8'} />
-                                    <Text style={{ fontSize: 15, fontWeight: '600', color: purchaseAccountId ? '#1e293b' : '#94a3b8' }}>
-                                        {purchaseAccountId ? (accounts.find(a => a.id === purchaseAccountId)?.name || 'Conta') : 'Nenhuma'}
-                                    </Text>
-                                </View>
-                                <MaterialIcons name="expand-more" size={20} color="#64748b" />
-                            </Pressable>
-
-                            {/* Prévia */}
-                            {purchaseTotal && Number(purchaseInstallments) > 0 && (() => {
-                                const total = parseCurrencyToNumber(purchaseTotal) || 0;
-                                const installments = Math.max(1, parseInt(purchaseInstallments) || 1);
-                                const entry = purchaseEntry ? parseCurrencyToNumber(purchaseEntry) : 0;
-                                const remaining = Math.max(0, total - entry);
-                                const perMonth = installments > 1 ? remaining / (installments - (entry > 0 ? 1 : 0)) : remaining;
-                                return (
-                                    <View style={{ backgroundColor: '#f0fdfa', borderRadius: 16, padding: 14, borderWidth: 1, borderColor: '#99f6e4', marginBottom: 16 }}>
-                                        <Text style={{ fontSize: 10, fontWeight: '900', color: '#0891b2', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8 }}>Prévia</Text>
-                                        {entry > 0 && (
-                                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                                                <Text style={{ fontSize: 13, fontWeight: '600', color: '#d97706' }}>Entrada</Text>
-                                                <Text style={{ fontSize: 13, fontWeight: '800', color: '#d97706' }}>{formatCurrency(entry)}</Text>
-                                            </View>
-                                        )}
-                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                                            <Text style={{ fontSize: 13, fontWeight: '600', color: '#475569' }}>
-                                                {installments > 1 ? `${entry > 0 ? installments - 1 : installments}x de` : '1x de'}
-                                            </Text>
-                                            <Text style={{ fontSize: 13, fontWeight: '800', color: '#0891b2' }}>{formatCurrency(perMonth)}</Text>
-                                        </View>
-                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#ccfbf1' }}>
-                                            <Text style={{ fontSize: 13, fontWeight: '700', color: '#334155' }}>Total</Text>
-                                            <Text style={{ fontSize: 13, fontWeight: '900', color: '#1e293b' }}>{formatCurrency(total)}</Text>
-                                        </View>
-                                    </View>
-                                );
-                            })()}
-
-                            <View style={styles.row}>
-                                <Pressable onPress={() => setPurchaseModal(false)} style={styles.btnCancel}>
-                                    <Text style={styles.btnCancelText}>Cancelar</Text>
-                                </Pressable>
-                                <Pressable
-                                    onPress={async () => {
-                                        if (!purchaseDesc.trim() || !purchaseTotal) {
-                                            Alert.alert('Atenção', 'Preencha descrição e valor.');
-                                            return;
-                                        }
-                                        const totalAmount = parseCurrencyToNumber(purchaseTotal);
-                                        if (totalAmount <= 0) {
-                                            Alert.alert('Atenção', 'O valor deve ser maior que zero.');
-                                            return;
-                                        }
-                                        if (purchaseCardLimit > 0 && (purchaseCardUsed + totalAmount) > purchaseCardLimit) {
-                                            Alert.alert('Atenção', `O valor ultrapassa o limite disponível. Disponível: R$ ${(purchaseCardLimit - purchaseCardUsed).toFixed(2)}`);
-                                            return;
-                                        }
-                                            setSavingPurchase(true);
-                                            try {
-                                                const installmentCount = parseInt(purchaseInstallments) || 1;
-                                                const entryAmount = purchaseEntry ? parseCurrencyToNumber(purchaseEntry) : undefined;
-                                                const dueDay = parseInt(purchaseDueDay) || 10;
-
-                                                // Build installment values if custom
-                                                const data: any = {
-                                                    description: purchaseDesc.trim(),
-                                                    totalAmount,
-                                                    installmentCount,
-                                                    ...(entryAmount && !useCustomValues ? { entryAmount } : {}),
-                                                    dueDay,
-                                                    ...(purchaseAccountId ? { accountId: purchaseAccountId } : {}),
-                                                    ...(purchaseCategoryId ? { categoryId: purchaseCategoryId } : {}),
-                                                };
-
-                                                if (useCustomValues && installmentCount > 1) {
-                                                    // Validate sum matches total
-                                                    const sumValues = installmentAmounts.reduce((acc, v) => acc + (v ? parseCurrencyToNumber(v) : 0), 0);
-                                                    if (Math.abs(sumValues - totalAmount) > 0.02) {
-                                                        Alert.alert('Atenção', `A soma das parcelas (R$ ${sumValues.toFixed(2)}) não confere com o valor total (R$ ${totalAmount.toFixed(2)}).`);
-                                                        setSavingPurchase(false);
-                                                        return;
-                                                    }
-                                                    data.installmentValues = installmentAmounts.map((v) => ({
-                                                        amount: v ? parseCurrencyToNumber(v) : 0,
-                                                    }));
-                                                }
-
-                                                // Sempre usar o endpoint de installments (igual à web)
-                                                await creditCardService.createInstallment(purchaseCardId, data);
-                                            setPurchaseModal(false);
-                                            setInvoiceRefreshKey(k => k + 1);
-                                            fetchData();
-                                            fetchInvoice(purchaseCardId);
-                                        } catch (err: any) {
-                                            const msg = err?.response?.data?.message || 'Falha ao lançar compra.';
-                                            Alert.alert('Erro', msg);
-                                        } finally {
-                                            setSavingPurchase(false);
-                                        }
-                                    }}
-                                    style={[styles.btnSave, { backgroundColor: '#9333ea' }]}
-                                    disabled={savingPurchase}
-                                >
-                                    {savingPurchase ? <ActivityIndicator color="white" size="small" /> : <Text style={styles.btnSaveText}>Adicionar</Text>}
-                                </Pressable>
-                            </View>
-                        </ScrollView>
-                    </View>
-                </KeyboardAvoidingView>
-
-                {/* Category Picker Modal */}
-                <Modal visible={isCategoryPickerOpen} transparent animationType="fade" onRequestClose={() => setIsCategoryPickerOpen(false)}>
-                    <View style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.4)', justifyContent: 'center', padding: 24 }}>
-                        <View style={{ backgroundColor: 'white', borderRadius: 32, padding: 16, maxHeight: '80%' }}>
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, paddingHorizontal: 8 }}>
-                                <Text style={{ fontSize: 18, fontWeight: '900', color: '#1e293b' }}>Categoria</Text>
-                                <Pressable onPress={() => setIsCategoryPickerOpen(false)} style={{ padding: 4 }}>
-                                    <MaterialIcons name="close" size={24} color="#94a3b8" />
-                                </Pressable>
-                            </View>
-                            <ScrollView showsVerticalScrollIndicator={false}>
-                                <Pressable
-                                    onPress={() => { setPurchaseCategoryId(''); setIsCategoryPickerOpen(false); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                    style={{ flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: !purchaseCategoryId ? '#f1f5f9' : 'transparent', borderRadius: 16, borderWidth: 1, borderColor: !purchaseCategoryId ? '#e2e8f0' : 'transparent', marginBottom: 8 }}
-                                >
-                                    <MaterialIcons name="block" size={22} color={!purchaseCategoryId ? '#4f46e5' : '#94a3b8'} style={{ marginRight: 14 }} />
-                                    <Text style={{ fontSize: 16, fontWeight: '700', color: !purchaseCategoryId ? '#4f46e5' : '#475569', flex: 1 }}>Sem categoria</Text>
-                                    {!purchaseCategoryId && <MaterialIcons name="check" size={20} color="#4f46e5" />}
-                                </Pressable>
-                                {categories.filter((c: any) => c.type === 'EXPENSE').map((c: any) => (
-                                    <Pressable
-                                        key={c.id}
-                                        onPress={() => { setPurchaseCategoryId(c.id); setIsCategoryPickerOpen(false); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                        style={{ flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: purchaseCategoryId === c.id ? '#f1f5f9' : 'transparent', borderRadius: 16, borderWidth: 1, borderColor: purchaseCategoryId === c.id ? '#e2e8f0' : 'transparent', marginBottom: 8 }}
-                                    >
-                                        <View style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: c.color || '#e2e8f0', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}>
-                                            <Text style={{ fontSize: 14 }}>{getCategoryEmoji(c.icon)}</Text>
-                                        </View>
-                                        <Text style={{ fontSize: 16, fontWeight: '700', color: purchaseCategoryId === c.id ? '#4f46e5' : '#475569', flex: 1 }}>{c.name}</Text>
-                                        {purchaseCategoryId === c.id && <MaterialIcons name="check" size={20} color="#4f46e5" />}
-                                    </Pressable>
-                                ))}
-                            </ScrollView>
-                        </View>
-                    </View>
-                </Modal>
-
-                {/* Purchase Account Picker Modal */}
-                <Modal visible={isPurchaseAccountPickerOpen} transparent animationType="fade" onRequestClose={() => setIsPurchaseAccountPickerOpen(false)}>
-                    <View style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.4)', justifyContent: 'center', padding: 24 }}>
-                        <View style={{ backgroundColor: 'white', borderRadius: 32, padding: 16, maxHeight: '70%' }}>
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, paddingHorizontal: 8 }}>
-                                <Text style={{ fontSize: 18, fontWeight: '900', color: '#1e293b' }}>Conta para Débito</Text>
-                                <Pressable onPress={() => setIsPurchaseAccountPickerOpen(false)} style={{ padding: 4 }}>
-                                    <MaterialIcons name="close" size={24} color="#94a3b8" />
-                                </Pressable>
-                            </View>
-                            <ScrollView showsVerticalScrollIndicator={false}>
-                                <Pressable
-                                    onPress={() => { setPurchaseAccountId(''); setIsPurchaseAccountPickerOpen(false); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                    style={{ flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: !purchaseAccountId ? '#f1f5f9' : 'transparent', borderRadius: 16, borderWidth: 1, borderColor: !purchaseAccountId ? '#e2e8f0' : 'transparent', marginBottom: 8 }}
-                                >
-                                    <MaterialIcons name="block" size={22} color={!purchaseAccountId ? '#4f46e5' : '#94a3b8'} style={{ marginRight: 14 }} />
-                                    <Text style={{ fontSize: 16, fontWeight: '700', color: !purchaseAccountId ? '#4f46e5' : '#475569', flex: 1 }}>Nenhuma</Text>
-                                    {!purchaseAccountId && <MaterialIcons name="check" size={20} color="#4f46e5" />}
-                                </Pressable>
-                                {accounts.map(acc => (
-                                    <Pressable
-                                        key={acc.id}
-                                        onPress={() => { setPurchaseAccountId(acc.id); setIsPurchaseAccountPickerOpen(false); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                        style={{ flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: purchaseAccountId === acc.id ? '#f1f5f9' : 'transparent', borderRadius: 16, borderWidth: 1, borderColor: purchaseAccountId === acc.id ? '#e2e8f0' : 'transparent', marginBottom: 8 }}
-                                    >
-                                        <MaterialIcons name="account-balance" size={22} color={purchaseAccountId === acc.id ? '#4f46e5' : '#94a3b8'} style={{ marginRight: 14 }} />
-                                        <Text style={{ fontSize: 16, fontWeight: '700', color: purchaseAccountId === acc.id ? '#4f46e5' : '#475569', flex: 1 }}>{acc.name}</Text>
-                                        <Text style={{ fontSize: 12, fontWeight: '600', color: purchaseAccountId === acc.id ? '#4f46e5' : '#94a3b8', marginRight: 8 }}>{ACCOUNT_TYPE_LABELS[acc.type] ?? acc.type}</Text>
-                                        {purchaseAccountId === acc.id && <MaterialIcons name="check" size={20} color="#4f46e5" />}
-                                    </Pressable>
-                                ))}
-                            </ScrollView>
-                        </View>
-                    </View>
-                </Modal>
-            </Modal>
+            {purchaseCard && (
+                <InstallmentPurchaseModal
+                    key={purchaseCard.card.id}
+                    card={purchaseCard.card}
+                    purchaseCardUsed={purchaseCard.usedLimit}
+                    accounts={accounts}
+                    categories={categories}
+                    onClose={() => setPurchaseCard(null)}
+                    onSaved={() => {
+                        setPurchaseCard(null);
+                        setInvoiceRefreshKey(k => k + 1);
+                        fetchData();
+                        fetchInvoice(purchaseCard.card.id);
+                    }}
+                />
+            )}
         </>
-    );
-}
-
-// ---------- Sub-componente do modal de formulário ----------
-function AccountFormModal({ visible, title, name, setName, type, setType, balance, setBalance, saving, onCancel, onSave, formatCurrencyInput }: {
-    visible: boolean; title: string;
-    name: string; setName: (v: string) => void;
-    type: string; setType: (v: string) => void;
-    balance: string; setBalance: (v: string) => void;
-    saving: boolean; onCancel: () => void; onSave: () => void;
-    formatCurrencyInput: (v: string) => string;
-}) {
-    const ACCOUNT_TYPES = ['CHECKING', 'SAVINGS', 'INVESTMENT', 'CASH', 'OTHER'];
-    const ACCOUNT_TYPE_LABELS: Record<string, string> = {
-        CHECKING: 'Conta Corrente', SAVINGS: 'Poupança',
-        INVESTMENT: 'Investimentos', CASH: 'Dinheiro', OTHER: 'Outro',
-    };
-
-    return (
-        <Modal visible={visible} animationType="slide" transparent onRequestClose={onCancel}>
-            <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
-                <View style={styles.sheet}>
-                    <View style={styles.handle} />
-                    <Text style={styles.sheetTitle}>{title}</Text>
-
-                    <Text style={styles.label}>Instituição ou Local</Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16 }}>
-                        <View style={{ flexDirection: 'row', gap: 8 }}>
-                            {BANKS.map(b => (
-                                <Pressable key={b} onPress={() => setName(b)} style={[styles.typeChip, name === b && styles.typeChipActive]}>
-                                    <Text style={[styles.typeChipText, name === b && styles.typeChipTextActive]}>{b}</Text>
-                                </Pressable>
-                            ))}
-                        </View>
-                    </ScrollView>
-
-                    <Text style={styles.label}>Tipo</Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16 }}>
-                        <View style={{ flexDirection: 'row', gap: 8 }}>
-                            {ACCOUNT_TYPES.map(t => (
-                                <Pressable key={t} onPress={() => setType(t)} style={[styles.typeChip, type === t && styles.typeChipActive]}>
-                                    <Text style={[styles.typeChipText, type === t && styles.typeChipTextActive]}>{ACCOUNT_TYPE_LABELS[t]}</Text>
-                                </Pressable>
-                            ))}
-                        </View>
-                    </ScrollView>
-
-                    <Text style={styles.label}>Saldo</Text>
-                    <TextInput
-                        style={styles.input} placeholder="0,00" placeholderTextColor="#94a3b8"
-                        keyboardType="numeric" value={balance}
-                        onChangeText={(v) => setBalance(formatCurrencyInput(v))}
-                    />
-
-                    <View style={styles.row}>
-                        <Pressable onPress={onCancel} style={styles.btnCancel}>
-                            <Text style={styles.btnCancelText}>Cancelar</Text>
-                        </Pressable>
-                        <Pressable onPress={onSave} style={styles.btnSave} disabled={saving}>
-                            {saving ? <ActivityIndicator color="white" size="small" /> : <Text style={styles.btnSaveText}>Salvar</Text>}
-                        </Pressable>
-                    </View>
-                </View>
-            </KeyboardAvoidingView>
-        </Modal>
-    );
-}
-
-// ---------- Sub-componente do modal de Cartão ----------
-function CreditCardFormModal({
-    visible, title, accounts,
-    name, setName,
-    limit, setLimit,
-    closingDay, setClosingDay,
-    dueDay, setDueDay,
-    accountId, setAccountId,
-    saving, onCancel, onSave,
-    formatCurrencyInput,
-}: {
-    visible: boolean; title: string; accounts: Account[];
-    name: string; setName: (v: string) => void;
-    limit: string; setLimit: (v: string) => void;
-    closingDay: string; setClosingDay: (v: string) => void;
-    dueDay: string; setDueDay: (v: string) => void;
-    accountId: string; setAccountId: (v: string) => void;
-    saving: boolean; onCancel: () => void; onSave: () => void;
-    formatCurrencyInput: (v: string) => string;
-}) {
-    const [isDebitAccountOpen, setIsDebitAccountOpen] = useState(false);
-    const selectedDebitAccount = accounts.find(a => a.id === accountId);
-    return (
-        <Modal visible={visible} animationType="slide" transparent onRequestClose={onCancel}>
-            <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
-                <View style={styles.sheet}>
-                    <View style={styles.handle} />
-                    <Text style={styles.sheetTitle}>{title}</Text>
-
-                    <Text style={styles.label}>Nome do Cartão</Text>
-                    <TextInput style={styles.input} placeholder="Ex: Nubank, Itaú..." placeholderTextColor="#94a3b8" value={name} onChangeText={setName} />
-
-                    <View style={{ flexDirection: 'row', gap: 12 }}>
-                        <View style={{ flex: 1 }}>
-                            <Text style={styles.label}>Limite Mensal</Text>
-                            <TextInput
-                                style={styles.input} placeholder="0,00" placeholderTextColor="#94a3b8"
-                                keyboardType="numeric" value={limit}
-                                onChangeText={(v) => setLimit(formatCurrencyInput(v))}
-                            />
-                        </View>
-                    </View>
-
-                    <View style={{ flexDirection: 'row', gap: 12 }}>
-                        <View style={{ flex: 1 }}>
-                            <Text style={styles.label}>Corte</Text>
-                            <TextInput
-                                style={styles.input} placeholder="Dia" placeholderTextColor="#94a3b8"
-                                keyboardType="numeric" value={closingDay} onChangeText={setClosingDay}
-                            />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                            <Text style={styles.label}>Venc.</Text>
-                            <TextInput
-                                style={styles.input} placeholder="Dia" placeholderTextColor="#94a3b8"
-                                keyboardType="numeric" value={dueDay} onChangeText={setDueDay}
-                            />
-                        </View>
-                    </View>
-
-                    <Text style={styles.label}>Conta para Débito (Opcional)</Text>
-                    <Pressable
-                        onPress={() => { setIsDebitAccountOpen(true); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                        style={{ backgroundColor: '#f8fafc', borderRadius: 12, borderWidth: 1, borderColor: accountId ? '#4f46e5' : '#e2e8f0', padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}
-                    >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                            <MaterialIcons name="account-balance" size={18} color={accountId ? '#4f46e5' : '#94a3b8'} />
-                            <Text style={{ fontSize: 15, fontWeight: '600', color: accountId ? '#1e293b' : '#94a3b8' }}>
-                                {selectedDebitAccount ? selectedDebitAccount.name : 'Nenhuma (opcional)'}
-                            </Text>
-                            {accountId && <Text style={{ fontSize: 12, fontWeight: '600', color: '#94a3b8' }}>{ACCOUNT_TYPE_LABELS[selectedDebitAccount!.type] ?? selectedDebitAccount!.type}</Text>}
-                        </View>
-                        <MaterialIcons name={isDebitAccountOpen ? 'expand-less' : 'expand-more'} size={24} color="#64748b" />
-                    </Pressable>
-                    {isDebitAccountOpen && (
-                        <Modal visible={isDebitAccountOpen} transparent animationType="fade" onRequestClose={() => setIsDebitAccountOpen(false)}>
-                            <View style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.4)', justifyContent: 'center', padding: 24 }}>
-                                <View style={{ backgroundColor: 'white', borderRadius: 32, padding: 16, maxHeight: '80%' }}>
-                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, paddingHorizontal: 8 }}>
-                                        <Text style={{ fontSize: 18, fontWeight: '900', color: '#1e293b' }}>Conta para Débito</Text>
-                                        <Pressable onPress={() => setIsDebitAccountOpen(false)} style={{ padding: 4 }}>
-                                            <MaterialIcons name="close" size={24} color="#94a3b8" />
-                                        </Pressable>
-                                    </View>
-                                    <ScrollView showsVerticalScrollIndicator={false}>
-                                        <Pressable
-                                            onPress={() => { setAccountId(''); setIsDebitAccountOpen(false); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                            style={{ flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: !accountId ? '#f1f5f9' : 'transparent', borderRadius: 16, borderWidth: 1, borderColor: !accountId ? '#e2e8f0' : 'transparent', marginBottom: 8 }}
-                                        >
-                                            <MaterialIcons name="block" size={22} color={!accountId ? '#4f46e5' : '#94a3b8'} style={{ marginRight: 14 }} />
-                                            <Text style={{ fontSize: 16, fontWeight: '700', color: !accountId ? '#4f46e5' : '#475569', flex: 1 }}>Nenhuma</Text>
-                                            {!accountId && <MaterialIcons name="check" size={20} color="#4f46e5" />}
-                                        </Pressable>
-                                        {accounts.map(acc => (
-                                            <Pressable
-                                                key={acc.id}
-                                                onPress={() => { setAccountId(acc.id); setIsDebitAccountOpen(false); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                                style={{ flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: accountId === acc.id ? '#f1f5f9' : 'transparent', borderRadius: 16, borderWidth: 1, borderColor: accountId === acc.id ? '#e2e8f0' : 'transparent', marginBottom: 8 }}
-                                            >
-                                                <MaterialIcons name="account-balance" size={22} color={accountId === acc.id ? '#4f46e5' : '#94a3b8'} style={{ marginRight: 14 }} />
-                                                <Text style={{ fontSize: 16, fontWeight: '700', color: accountId === acc.id ? '#4f46e5' : '#475569', flex: 1 }}>{acc.name}</Text>
-                                                <Text style={{ fontSize: 12, fontWeight: '600', color: accountId === acc.id ? '#4f46e5' : '#94a3b8', marginRight: 8 }}>{ACCOUNT_TYPE_LABELS[acc.type] ?? acc.type}</Text>
-                                                {accountId === acc.id && <MaterialIcons name="check" size={20} color="#4f46e5" />}
-                                            </Pressable>
-                                        ))}
-                                    </ScrollView>
-                                </View>
-                            </View>
-                        </Modal>
-                    )}
-
-                    <View style={styles.row}>
-                        <Pressable onPress={onCancel} style={styles.btnCancel}>
-                            <Text style={styles.btnCancelText}>Cancelar</Text>
-                        </Pressable>
-                        <Pressable onPress={onSave} style={[styles.btnSave, { backgroundColor: '#9333ea' }]} disabled={saving}>
-                            {saving ? <ActivityIndicator color="white" size="small" /> : <Text style={styles.btnSaveText}>Salvar</Text>}
-                        </Pressable>
-                    </View>
-                </View>
-            </KeyboardAvoidingView>
-        </Modal>
-    );
-}
-
-// ─── Card Invoice Section Component ────────────────────────────────────
-function CardInvoiceSection({ creditCardId, creditCardName, accounts, refreshKey }: {
-    creditCardId: string;
-    creditCardName: string;
-    accounts: Account[];
-    refreshKey?: number;
-}) {
-    const [invoice, setInvoice] = useState<InvoiceDTO | null>(null);
-    const [loading, setLoading] = useState(false);
-    const [paying, setPaying] = useState(false);
-    const [showPayModal, setShowPayModal] = useState(false);
-    const [selectedAccountId, setSelectedAccountId] = useState('');
-    const [isAccountPickerOpen, setIsAccountPickerOpen] = useState(false);
-    const [payAmount, setPayAmount] = useState('');
-    const { formatCurrency } = useCurrency();
-    const { ensureOnline } = useOfflineActionGuard();
-
-    const loadInvoice = useCallback(async () => {
-        setLoading(true);
-        try {
-            const res = await invoiceService.getCurrent(creditCardId);
-            setInvoice(res.data);
-            if (accounts.length > 0 && !selectedAccountId) {
-                setSelectedAccountId(accounts[0].id);
-            }
-        } catch {
-            setInvoice(null);
-        } finally {
-            setLoading(false);
-        }
-    }, [creditCardId, accounts]);
-
-    useFocusEffect(useCallback(() => { loadInvoice(); }, [loadInvoice]));
-
-    // Recarrega quando o pai mudar o refreshKey (ex: após criar compra)
-    useEffect(() => { if (refreshKey) loadInvoice(); }, [refreshKey]);
-
-    const handlePay = async () => {
-        if (!invoice?.id || !selectedAccountId) return;
-        if (!ensureOnline('pagar esta fatura')) return;
-        setPaying(true);
-        try {
-            const amount = payAmount ? parseCurrencyToNumber(payAmount) : undefined;
-            await invoiceService.payInvoice(invoice.id, {
-                accountId: selectedAccountId,
-                ...(amount ? { amount } : {}),
-            });
-            Alert.alert('Sucesso', 'Fatura paga com sucesso!');
-            setShowPayModal(false);
-            setPayAmount('');
-            await loadInvoice();
-        } catch (err: any) {
-            const msg = err?.response?.data?.message || 'Erro ao pagar fatura.';
-            Alert.alert('Atenção', msg);
-        } finally {
-            setPaying(false);
-        }
-    };
-
-    const remaining = invoice ? Number(invoice.totalAmount) - Number(invoice.paidAmount) : 0;
-    const monthNames = ['', 'Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
-    const selectedAccount = accounts.find(a => a.id === selectedAccountId);
-
-    if (loading) {
-        return <ActivityIndicator size="small" color="#0891b2" style={{ marginVertical: 8 }} />;
-    }
-
-    if (!invoice) {
-        return (
-            <Pressable onPress={loadInvoice} className="py-3 items-center">
-                <Text className="text-xs text-slate-400 dark:text-slate-500">Sem faturas no momento</Text>
-            </Pressable>
-        );
-    }
-
-    return (
-        <View>
-                {/* Invoice summary card */}
-            <View className="bg-indigo-50 dark:bg-indigo-950/40 rounded-2xl p-4 mb-2">
-                <View className="flex-row justify-between items-center mb-2">
-                    <Text className="text-sm font-bold text-indigo-700">
-                        {monthNames[invoice.referenceMonth]}/{invoice.referenceYear}
-                    </Text>
-                    <Text className="text-sm text-slate-500 dark:text-slate-400">
-                        Fecha: {new Date(invoice.closingDate).toLocaleDateString('pt-BR')}
-                    </Text>
-                </View>
-                <View className="flex-row justify-between items-center mb-2">
-                    <Text className="text-xl font-black text-slate-800 dark:text-white">
-                        {formatCurrency(Number(invoice.totalAmount))}
-                    </Text>
-                    {remaining > 0 && (
-                        <Text className="text-sm text-rose-600 font-semibold">
-                            Falta: {formatCurrency(remaining)}
-                        </Text>
-                    )}
-                </View>
-                {invoice.isPaid && (
-                    <View className="flex-row items-center gap-1 mb-2">
-                        <MaterialIcons name="check-circle" size={16} color="#10b981" />
-                        <Text className="text-sm text-emerald-600 font-bold">Fatura paga</Text>
-                    </View>
-                )}
-                {!invoice.isPaid && remaining > 0 && (
-                    <Pressable
-                        onPress={() => {
-                            setPayAmount(formatCurrencyInput(String(Math.round(remaining * 100))));
-                            if (accounts.length > 0) setSelectedAccountId(accounts[0].id);
-                            setShowPayModal(true);
-                        }}
-                        className="mb-2 bg-cyan-600 rounded-xl py-3 items-center"
-                    >
-                        <Text className="text-white font-bold text-sm uppercase">Pagar Fatura</Text>
-                    </Pressable>
-                )}
-                {invoice.transactions && invoice.transactions.length > 0 && (
-                    <View className="mt-1 border-t border-indigo-100 pt-2">
-                        <Text className="text-sm font-bold text-slate-500 dark:text-slate-400 mb-2">
-                            {invoice.transactions.length} compra{invoice.transactions.length > 1 ? 's' : ''}
-                        </Text>
-                        {invoice.transactions.map(t => (
-                            <View key={t.id} className="flex-row justify-between items-center py-2 border-b border-indigo-100 last:border-b-0">
-                                <Text className="text-sm text-slate-700 dark:text-slate-100 font-medium" numberOfLines={1} style={{ flex: 1 }}>
-                                    {t.description}
-                                </Text>
-                                <View className="flex-row items-center gap-3 ml-2">
-                                    <Text className="text-sm font-bold text-rose-600">
-                                        {formatCurrency(Number(t.amount))}
-                                    </Text>
-                                    <Pressable
-                                        onPress={() => {
-                                            Alert.alert(
-                                                'Excluir Lançamento',
-                                                `Deseja excluir "${t.description}"?`,
-                                                [
-                                                    { text: 'Cancelar', style: 'cancel' },
-                                                    {
-                                                        text: 'Excluir', style: 'destructive',
-                                                        onPress: async () => {
-                                                            if (!ensureOnline('excluir este lançamento')) return;
-                                                            try {
-                                                                await api.delete(`/transactions/${t.id}`);
-                                                                await loadInvoice();
-                                                            } catch {
-                                                                Alert.alert('Erro', 'Não foi possível excluir.');
-                                                            }
-                                                        }
-                                                    }
-                                                ]
-                                            );
-                                        }}
-                                        hitSlop={8}
-                                    >
-                                        <MaterialIcons name="delete-outline" size={18} color="#ef4444" />
-                                    </Pressable>
-                                </View>
-                            </View>
-                        ))}
-                    </View>
-                )}
-            </View>
-
-            {/* Pay Invoice Modal */}
-            <Modal visible={showPayModal} animationType="slide" transparent onRequestClose={() => setShowPayModal(false)}>
-                <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' }}>
-                    <View style={{ backgroundColor: 'white', borderTopLeftRadius: 32, borderTopRightRadius: 32, maxHeight: '90%' }}>
-                        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 24, paddingBottom: 40 }}>
-                            <View style={{ width: 40, height: 4, backgroundColor: '#e2e8f0', borderRadius: 99, alignSelf: 'center', marginBottom: 20 }} />
-                            <Text style={{ fontSize: 20, fontWeight: '900', color: '#1e293b', marginBottom: 16 }}>Pagar Fatura</Text>
-
-                            {/* Conta para Débito */}
-                            <Text style={{ fontSize: 12, fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: 6 }}>Conta para Débito</Text>
-                            <Pressable
-                                onPress={() => { setIsAccountPickerOpen(true); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                style={{ backgroundColor: '#f8fafc', borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}
-                            >
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                                    <MaterialIcons name="account-balance" size={18} color={selectedAccountId ? '#4f46e5' : '#94a3b8'} />
-                                    <Text style={{ fontSize: 15, fontWeight: '600', color: selectedAccountId ? '#1e293b' : '#94a3b8' }}>
-                                        {selectedAccount ? selectedAccount.name : 'Selecione uma conta'}
-                                    </Text>
-                                </View>
-                                <MaterialIcons name="expand-more" size={24} color="#64748b" />
-                            </Pressable>
-
-                            {/* Valor */}
-                            <Text style={{ fontSize: 12, fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: 6 }}>Valor (deixe vazio para pagar total)</Text>
-                            <TextInput
-                                style={{ backgroundColor: '#f8fafc', borderWidth: 1.5, borderColor: '#e2e8f0', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, fontSize: 16, fontWeight: '600', color: '#1e293b', marginBottom: 16 }}
-                                placeholder={formatCurrency(remaining)}
-                                placeholderTextColor="#94a3b8"
-                                keyboardType="numeric"
-                                value={payAmount}
-                                onChangeText={setPayAmount}
-                            />
-
-                            <View style={{ flexDirection: 'row', gap: 12 }}>
-                                <Pressable onPress={() => setShowPayModal(false)} style={{ flex: 1, paddingVertical: 14, borderRadius: 14, backgroundColor: '#f1f5f9', alignItems: 'center' }}>
-                                    <Text style={{ fontWeight: '700', color: '#64748b', textTransform: 'uppercase', fontSize: 13 }}>Cancelar</Text>
-                                </Pressable>
-                                <Pressable onPress={handlePay} style={{ flex: 2, paddingVertical: 14, borderRadius: 14, backgroundColor: '#0891b2', alignItems: 'center' }} disabled={paying}>
-                                    {paying ? <ActivityIndicator color="white" /> : <Text style={{ fontWeight: '800', color: 'white', textTransform: 'uppercase', fontSize: 13 }}>Confirmar Pagamento</Text>}
-                                </Pressable>
-                            </View>
-                        </ScrollView>
-                    </View>
-                </KeyboardAvoidingView>
-
-                {/* Account picker modal */}
-                <Modal visible={isAccountPickerOpen} transparent animationType="fade" onRequestClose={() => setIsAccountPickerOpen(false)}>
-                    <View style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.4)', justifyContent: 'center', padding: 24 }}>
-                        <View style={{ backgroundColor: 'white', borderRadius: 32, padding: 16, maxHeight: '70%' }}>
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, paddingHorizontal: 8 }}>
-                                <Text style={{ fontSize: 18, fontWeight: '900', color: '#1e293b' }}>Escolher Conta</Text>
-                                <Pressable onPress={() => setIsAccountPickerOpen(false)} style={{ padding: 4 }}>
-                                    <MaterialIcons name="close" size={24} color="#94a3b8" />
-                                </Pressable>
-                            </View>
-                            <ScrollView showsVerticalScrollIndicator={false}>
-                                {accounts.map(acc => (
-                                    <Pressable
-                                        key={acc.id}
-                                        onPress={() => { setSelectedAccountId(acc.id); setIsAccountPickerOpen(false); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
-                                        style={{ flexDirection: 'row', alignItems: 'center', padding: 16, backgroundColor: selectedAccountId === acc.id ? '#f1f5f9' : 'transparent', borderRadius: 16, borderWidth: 1, borderColor: selectedAccountId === acc.id ? '#e2e8f0' : 'transparent', marginBottom: 8 }}
-                                    >
-                                        <MaterialIcons name="account-balance" size={22} color={selectedAccountId === acc.id ? '#4f46e5' : '#94a3b8'} style={{ marginRight: 14 }} />
-                                        <Text style={{ fontSize: 16, fontWeight: '700', color: selectedAccountId === acc.id ? '#4f46e5' : '#475569', flex: 1 }}>{acc.name}</Text>
-                                        <Text style={{ fontSize: 12, fontWeight: '600', color: selectedAccountId === acc.id ? '#4f46e5' : '#94a3b8', marginRight: 8 }}>{ACCOUNT_TYPE_LABELS[acc.type] ?? acc.type}</Text>
-                                        {selectedAccountId === acc.id && <MaterialIcons name="check" size={20} color="#4f46e5" />}
-                                    </Pressable>
-                                ))}
-                            </ScrollView>
-                        </View>
-                    </View>
-                </Modal>
-            </Modal>
-        </View>
     );
 }
 
@@ -1423,19 +622,4 @@ const styles = StyleSheet.create({
     btnEditText: { color: '#4f46e5', fontWeight: '700', fontSize: 13 },
     btnDelete: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: '#fef2f2' },
     btnDeleteText: { color: '#ef4444', fontWeight: '700', fontSize: 13 },
-    modalOverlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.5)' },
-    sheet: { backgroundColor: 'white', borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 24, paddingBottom: 40 },
-    handle: { width: 40, height: 4, backgroundColor: '#e2e8f0', borderRadius: 99, alignSelf: 'center', marginBottom: 20 },
-    sheetTitle: { fontSize: 20, fontWeight: '800', color: '#1e293b', marginBottom: 20 },
-    label: { fontSize: 13, fontWeight: '700', color: '#64748b', marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.5 },
-    input: { backgroundColor: '#f8fafc', borderWidth: 1.5, borderColor: '#e2e8f0', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, fontSize: 16, color: '#1e293b', marginBottom: 16 },
-    typeChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, borderWidth: 1.5, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
-    typeChipActive: { backgroundColor: '#4f46e5', borderColor: '#4f46e5' },
-    typeChipText: { fontSize: 13, fontWeight: '600', color: '#64748b' },
-    typeChipTextActive: { color: 'white' },
-    row: { flexDirection: 'row', gap: 12, marginTop: 8 },
-    btnCancel: { flex: 1, paddingVertical: 14, borderRadius: 14, borderWidth: 1.5, borderColor: '#e2e8f0', alignItems: 'center' },
-    btnCancelText: { fontSize: 15, fontWeight: '700', color: '#64748b' },
-    btnSave: { flex: 2, paddingVertical: 14, borderRadius: 14, backgroundColor: '#4f46e5', alignItems: 'center', elevation: 4 },
-    btnSaveText: { fontSize: 15, fontWeight: '800', color: 'white' },
 });

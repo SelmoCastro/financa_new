@@ -11,7 +11,6 @@ import {
   Delete,
   UseGuards,
   Request,
-  NotFoundException,
 } from '@nestjs/common';
 import { GoalsService } from './goals.service';
 import { CreateGoalDto } from './dto/create-goal.dto';
@@ -23,7 +22,6 @@ import { PlanGuard, REQUIRED_PLAN_KEY } from '../subscription/plan.guard';
 import { SetMetadata } from '@nestjs/common';
 import { RequestWithUser } from '../common/types/request-with-user';
 
-type DepositGoalUpdateDto = UpdateGoalDto & { currentAmount: number };
 
 @Controller({
   path: 'goals',
@@ -51,12 +49,7 @@ export class GoalsController {
     @Body() body: DepositGoalDto,
     @Request() req: RequestWithUser,
   ) {
-    const goal = await this.goalsService.findOne(id, req.user.userId);
-    if (!goal) throw new NotFoundException('Meta não encontrada');
-
-    const currentAmount = Number(goal.currentAmount) + Number(body.amount);
-    const updateDto: DepositGoalUpdateDto = { currentAmount };
-    return this.goalsService.update(id, updateDto, req.user.userId);
+    return this.goalsService.deposit(id, body.amount, req.user.userId);
   }
 
   @Get()
