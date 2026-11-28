@@ -7,7 +7,7 @@ import api from "../services/api";
 import { BANKS } from "../constants";
 import { useCurrency } from "../context/CurrencyContext";
 import { useToast } from "../context/ToastContext";
-import { formatCurrencyInput } from "../utils/currencyInput";
+import { formatCurrencyAmount, formatCurrencyInput } from "../utils/currencyInput";
 import { parseFlexibleCurrency } from "../utils/currency";
 
 interface AccountFormProps {
@@ -23,20 +23,12 @@ export const AccountForm: React.FC<AccountFormProps> = ({
 }) => {
   const [name, setName] = useState(accountToEdit?.name || BANKS[0]);
   const [type, setType] = useState(accountToEdit?.type || "CHECKING");
-  const [displayBalance, setDisplayBalance] = useState(() => {
-    if (accountToEdit && accountToEdit.balance !== undefined) {
-      const val = (accountToEdit.balance * 100).toFixed(0);
-      const amount = parseInt(val) / 100;
-      return amount.toLocaleString("pt-BR", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      });
-    }
-    return "";
-  });
+  const { currencySymbol, locale } = useCurrency();
+  const [displayBalance, setDisplayBalance] = useState(() =>
+    accountToEdit?.balance != null ? formatCurrencyAmount(accountToEdit.balance, locale) : "",
+  );
   const [isLoading, setIsLoading] = useState(false);
   const { addToast } = useToast();
-  const { currencySymbol, locale } = useCurrency();
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -63,7 +55,6 @@ export const AccountForm: React.FC<AccountFormProps> = ({
         await api.patch(`/accounts/${accountToEdit.id}`, {
           name,
           type,
-          balance: parsedBalance,
         });
       } else {
         await api.post("/accounts", {
@@ -169,7 +160,8 @@ export const AccountForm: React.FC<AccountFormProps> = ({
               <input
                 type="text"
                 inputMode="numeric"
-                required
+                required={!accountToEdit}
+                readOnly={Boolean(accountToEdit)}
                 value={displayBalance}
                 onChange={handleBalanceChange}
                 className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800 rounded-2xl pl-14 pr-6 py-5 text-slate-800 dark:text-white font-black text-2xl tracking-tighter focus:ring-4 focus:ring-cyan-500/10 focus:border-cyan-500 transition-all outline-none"
@@ -178,7 +170,7 @@ export const AccountForm: React.FC<AccountFormProps> = ({
             </div>
             <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-2 ml-1 font-medium uppercase tracking-tight">
               {accountToEdit
-                ? "Corrija o saldo se digitou errado"
+                ? "O saldo acompanha os lançamentos desta conta."
                 : "Insira o saldo real disponível nesta conta agora."}
             </p>
           </div>

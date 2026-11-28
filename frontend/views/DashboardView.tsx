@@ -69,7 +69,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ transactions, isPr
         };
     }, [dashboardSummary]);
 
-    const forecast = useFixedTransactions(transactions, totals, selectedDate);
+    const operatingTransactions = useMemo(() => transactions.filter(
+        (transaction) => !(transaction.invoiceId && !transaction.creditCardId &&
+            transaction.description.startsWith('Pagamento fatura')),
+    ), [transactions]);
+    const forecast = useFixedTransactions(operatingTransactions, totals, selectedDate);
 
     const availableReal = useMemo(() => {
         const missingIncome = forecast.missingFixed.filter(t => t.type === 'INCOME').reduce((acc, t) => acc + t.amount, 0);

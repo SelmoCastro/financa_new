@@ -3,14 +3,14 @@
  */
 import React, { useState, useEffect } from "react";
 import api from "../services/api";
-import { getCategoryEmoji } from "../utils/categoryIcons";
+import { CategoryOptions } from "../components/CategoryOptions";
 import { useToast } from "../context/ToastContext";
 import { useData } from "../context/DataProvider";
 import { useMonth } from "../context/MonthContext";
 import { useCurrency } from "../context/CurrencyContext";
 import { ReadOnlyBadge } from "../components/ReadOnlyBadge";
 import { parseFlexibleCurrency } from "../utils/currency";
-import { formatCurrencyInput } from "../utils/currencyInput";
+import { formatCurrencyAmount, formatCurrencyInput } from "../utils/currencyInput";
 import { useExceeding } from "../context/ExceedingContext";
 import { useLanguage } from "../context/LanguageContext";
 import { Plus, PiggyBank, Edit3, Trash2, X, ChevronDown } from "lucide-react";
@@ -158,10 +158,7 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
     setEditingBudget(budget);
     setForm({
       categoryId: budget.categoryId,
-      amount: budget.amount.toLocaleString(locale, {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      }),
+      amount: formatCurrencyAmount(budget.amount, locale),
     });
     setIsModalOpen(true);
   };
@@ -400,72 +397,7 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
                   >
                     <option value="">{t("budgets.selectCategory")}</option>
 
-                    <optgroup label={t("budgets.incomeGroup")}>
-                      {categories
-                        .filter((c) => c.type === "INCOME")
-                        .map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {getCategoryEmoji(c.icon)} {c.name}
-                          </option>
-                        ))}
-                    </optgroup>
-
-                    <optgroup label={t("budgets.needsGroup")}>
-                      {categories
-                        .filter((c) =>
-                          [
-                            "Moradia",
-                            "Contas Residenciais",
-                            "Mercado / Padaria",
-                            "Transporte Fixo",
-                            "Combustível / Gasolina",
-                            "Saúde e Farmácia",
-                            "Educação",
-                            "Impostos Anuais e Seguros",
-                            "Impostos Mensais",
-                          ].includes(c.name),
-                        )
-                        .map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {getCategoryEmoji(c.icon)} {c.name}
-                          </option>
-                        ))}
-                    </optgroup>
-
-                    <optgroup label={t("budgets.wantsGroup")}>
-                      {categories
-                        .filter((c) =>
-                          [
-                            "Restaurante / Delivery",
-                            "Transporte App",
-                            "Lazer / Assinaturas",
-                            "Compras / Vestuário",
-                            "Cuidados Pessoais",
-                            "Cuidados com Pets",
-                            "Viagens",
-                          ].includes(c.name),
-                        )
-                        .map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {getCategoryEmoji(c.icon)} {c.name}
-                          </option>
-                        ))}
-                    </optgroup>
-
-                    <optgroup label={t("budgets.goalsGroup")}>
-                      {categories
-                        .filter((c) =>
-                          [
-                            "Aplicações / Poupança",
-                            "Pagamento de Dívidas",
-                          ].includes(c.name),
-                        )
-                        .map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {getCategoryEmoji(c.icon)} {c.name}
-                          </option>
-                        ))}
-                    </optgroup>
+                    <CategoryOptions categories={categories} />
                   </select>
                   <div className="absolute right-5 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
                     <ChevronDown className="w-4 h-4" />

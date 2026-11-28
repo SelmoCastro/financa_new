@@ -49,6 +49,7 @@ interface DataContextType {
     isLoading: boolean;
     transactionsLoadError: boolean;
     refreshData: () => Promise<void>;
+    createCategory: (category: Pick<Category, 'name' | 'type'>) => Promise<Category>;
     addTransaction: (tx: Omit<Transaction, 'id'>) => Promise<void>;
     updateTransaction: (tx: Transaction) => Promise<void>;
     deleteTransaction: (id: string) => Promise<void>;
@@ -74,6 +75,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     // Request generations prevent stale responses from overwriting newer financial state.
     const baseRequestRef = useRef(0);
+    const categoryRevisionRef = useRef(0);
     const dashboardRequestRef = useRef(0);
 
     // AbortController to cancel in-flight requests on unmount or rapid refresh
@@ -86,6 +88,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     // Fetch 1: All base data — independent error handling per resource
     const fetchBaseData = useCallback(async (signal?: AbortSignal) => {
         const requestId = ++baseRequestRef.current;
+        const categoryRevision = categoryRevisionRef.current;
         const isCurrentRequest = () => requestId === baseRequestRef.current;
         const fetchResource = async (url: string, setter: (data: any) => void) => {
             try {
@@ -117,7 +120,9 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 fetchResource('/budgets', setBudgets),
                 fetchResource('/accounts', setAccounts),
                 fetchResource('/credit-cards', setCreditCards),
-                fetchResource('/categories', setCategories),
+                fetchResource('/categories', (data: Category[]) => {
+                    if (categoryRevision === categoryRevisionRef.current) setCategories(data);
+                }),
             ]);
         } catch (error) {
             if (isCanceledError(error)) return;
@@ -197,6 +202,14 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
     }, [fetchBaseData, fetchDashboardSummary, selectedDate]);
 
+    const createCategory = async (category: Pick<Category, 'name' | 'type'>) => {
+        const { data } = await api.post<Category>('/categories', category);
+        categoryRevisionRef.current += 1;
+        setCategories((current) => [...current.filter((item) => item.id !== data.id), data]
+            .sort((left, right) => left.name.localeCompare(right.name)));
+        return data;
+    };
+
     const addTransaction = async (newTx: Omit<Transaction, 'id'>) => {
         // Optimistic: adiciona à UI antes do POST (React 19 useOptimistic)
         addOptimistic(newTx);
@@ -224,6 +237,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             addToast(message, 'error');
             // Rollback: refreshData vai sobrescrever o estado optimistic com o real do servidor
             await refreshData();
+            throw error;
         }
     };
 
@@ -236,6 +250,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         } catch (error) {
             console.error('Erro ao atualizar:', error);
             addToast('Erro ao atualizar transação', 'error');
+            throw error;
         }
     };
 
@@ -253,7 +268,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return (
         <DataContext.Provider value={{
             transactions: optimisticTransactions, accounts, creditCards, categories, budgets, dashboardSummary,
-            isLoading, transactionsLoadError, refreshData, addTransaction, updateTransaction, deleteTransaction
+            isLoading, transactionsLoadError, refreshData, createCategory, addTransaction, updateTransaction, deleteTransaction
         }}>
             {children}
         </DataContext.Provider>

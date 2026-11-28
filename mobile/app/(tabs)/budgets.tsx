@@ -9,7 +9,7 @@ import { useCurrency } from '../../context/CurrencyContext';
 import { useAuth } from '../../context/AuthContext';
 import { useNetworkStatus } from '../../context/NetworkContext';
 import { offlineBudgetQueue, OfflineBudget } from '../../services/offlineBudgetQueue';
-import { parseCurrencyToNumber, formatCurrencyInput } from '../../utils/currencyUtils';
+import { parseCurrencyToNumber, formatCurrencyAmount, formatCurrencyInput } from '../../utils/currencyUtils';
 import { Budget } from '../../types';
 import * as Haptics from 'expo-haptics';
 
@@ -31,7 +31,7 @@ export default function BudgetsScreen() {
 
     const insets = useSafeAreaInsets();
     const { isPrivacyEnabled, togglePrivacy } = useTransactions();
-    const { formatCurrency, currencySymbol } = useCurrency();
+    const { formatCurrency, currencySymbol, locale } = useCurrency();
     const { user } = useAuth();
     const { isOnline } = useNetworkStatus();
     const [budgets, setBudgets] = useState<OfflineBudget[]>([]);
@@ -200,7 +200,7 @@ export default function BudgetsScreen() {
     const openEditBudget = (budget: Budget) => {
         setEditingBudget(budget);
         setCategoryId(budget.categoryId);
-        setAmount(formatCurrencyInput(String(Math.round(budget.amount * 100)), currencySymbol));
+        setAmount(formatCurrencyAmount(budget.amount, locale));
         setModalVisible(true);
     };
 
@@ -445,7 +445,7 @@ export default function BudgetsScreen() {
                                 <Text className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-2">Teto Mensal ({currencySymbol})</Text>
                                 <TextInput
                                     value={amount}
-                                    onChangeText={setAmount}
+                                    onChangeText={(text) => setAmount(formatCurrencyInput(text, locale))}
                                     keyboardType="numeric"
                                     className="w-full p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl font-bold text-slate-700 dark:text-slate-100"
                                     placeholder="0,00"

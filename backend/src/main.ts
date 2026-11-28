@@ -66,9 +66,6 @@ async function bootstrap() {
     ) {
       console.error('\n❌ FATAL: JWT_SECRET contiene um valor padrão ou fraco');
       console.error(
-        '   Valor atual começa com: "' + jwtSecret.substring(0, 8) + '..."',
-      );
-      console.error(
         `   Gere uma chave forte com: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`,
       );
       process.exit(1);
@@ -129,6 +126,7 @@ async function bootstrap() {
       console.log('NestFactory criado com sucesso. Configurando o App...');
 
     configureApp(app);
+    app.enableShutdownHooks();
     if (!isProduction) console.log('App configurado (CORS, Pipes, Helmet).');
 
     const port = process.env.PORT ?? 3000;

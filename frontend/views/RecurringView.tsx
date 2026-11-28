@@ -3,18 +3,19 @@
  */
 import React, { useState, useEffect } from 'react';
 import { recurringService, RecurringTransactionDTO, WeightData } from '../services/recurringService';
-import { getCategoryEmoji } from '../utils/categoryIcons';
+import { CategoryOptions } from '../components/CategoryOptions';
 import { useData } from '../context/DataProvider';
 import { useCurrency } from '../context/CurrencyContext';
 import { useToast } from '../context/ToastContext';
 import { useLanguage } from '../context/LanguageContext';
-import { formatFlexibleCurrencyInput, parseFlexibleCurrency } from '../utils/currency';
+import { parseFlexibleCurrency } from '../utils/currency';
+import { formatCurrencyAmount, formatCurrencyInput } from '../utils/currencyInput';
 import { Skeleton } from '../components/Skeleton';
 import { Plus, Edit3, Trash2, X, ChevronDown, Calendar } from 'lucide-react';
 
 export const RecurringView: React.FC<{ isPrivacyEnabled: boolean }> = ({ isPrivacyEnabled }) => {
   const { accounts, categories, refreshData } = useData();
-  const { formatCurrency } = useCurrency();
+  const { formatCurrency, locale } = useCurrency();
   const { addToast } = useToast();
   const { t } = useLanguage();
 
@@ -60,7 +61,7 @@ export const RecurringView: React.FC<{ isPrivacyEnabled: boolean }> = ({ isPriva
     setEditingRecurring(r);
     setForm({
       description: r.description,
-      amount: String(r.amount),
+      amount: formatCurrencyAmount(r.amount, locale),
       type: r.type,
       dueDay: String(r.dueDay),
       categoryId: r.categoryId || '',
@@ -125,7 +126,6 @@ export const RecurringView: React.FC<{ isPrivacyEnabled: boolean }> = ({ isPriva
   const pct = weight?.weight || 0;
   const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
 
-  const filteredCategories = categories.filter(c => c.type === form.type);
 
   if (loading) {
     return (
@@ -307,12 +307,11 @@ export const RecurringView: React.FC<{ isPrivacyEnabled: boolean }> = ({ isPriva
                   <label className="text-[9px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 ml-1">{t('recurring.amount')}</label>
                   <input
                     type="text"
-                    inputMode="decimal"
+                    inputMode="numeric"
                     className="w-full p-3.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none focus:ring-4 focus:ring-cyan-500/10 focus:border-cyan-500 transition-all font-bold text-sm text-slate-900 dark:text-white"
                     placeholder={t('recurring.amount')}
                     value={form.amount}
-                    onChange={(e) => setForm({ ...form, amount: e.target.value })}
-                    onBlur={() => setForm({ ...form, amount: formatFlexibleCurrencyInput(form.amount, 'pt-BR') })}
+                    onChange={(e) => setForm({ ...form, amount: formatCurrencyInput(e.target.value, locale) })}
                   />
                 </div>
               </div>
@@ -342,9 +341,7 @@ export const RecurringView: React.FC<{ isPrivacyEnabled: boolean }> = ({ isPriva
                     onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
                   >
                     <option value="">{t('common.noData')}</option>
-                    {filteredCategories.map(cat => (
-                      <option key={cat.id} value={cat.id}>{getCategoryEmoji(cat.icon)} {cat.name}</option>
-                    ))}
+                    <CategoryOptions categories={categories.filter((category) => category.type === form.type)} />
                   </select>
                   <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-3 h-3 text-slate-400 pointer-events-none" />
                 </div>

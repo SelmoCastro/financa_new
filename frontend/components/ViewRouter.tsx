@@ -64,7 +64,7 @@ export const ViewRouter: React.FC<ViewRouterProps> = ({
           case 'goals':
             return <GoalsView isPrivacyEnabled={isPrivacyEnabled} isLoading={isLoading} />;
           case 'timeline':
-            return <TimelineView transactions={transactions} isPrivacyEnabled={isPrivacyEnabled} isLoading={isLoading} loadError={transactionsLoadError} />;
+            return <TimelineView transactions={monthFilteredTransactions} isPrivacyEnabled={isPrivacyEnabled} isLoading={isLoading} loadError={transactionsLoadError} />;
           case 'fixed':
             return <RecurringView isPrivacyEnabled={isPrivacyEnabled} />;
           case 'history':

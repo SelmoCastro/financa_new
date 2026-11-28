@@ -43,12 +43,13 @@ export interface Transaction {
   date: string;
   type: TransactionType;
   isFixed?: boolean;
-  categoryId?: string;
+  categoryId?: string | null;
   category?: Category;
   categoryLegacy?: string;
   accountId?: string;
   account?: Account;
   destinationAccountId?: string;
+  invoiceId?: string | null;
   creditCardId?: string;
   creditCard?: CreditCard;
   sharedWithEmail?: string;

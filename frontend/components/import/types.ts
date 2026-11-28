@@ -1,7 +1,7 @@
 /**
  * Arquivo de suporte do frontend ligado a componentes reutilizáveis da interface; mantém comportamento ou tipagem reutilizável.
  */
-import { Account, CreditCard, Category } from '../../types';
+import { Account, CreditCard, Category, TransactionType } from '../../types';
 
 export interface ImportOverlayProps {
     onImportSuccess: () => void;
@@ -18,7 +18,8 @@ export interface ParsedTransaction {
     date: string;
     description: string;
     amount: number;
-    type: 'INCOME' | 'EXPENSE';
+    amountInput?: string;
+    type: TransactionType;
     categoryLegacy: string;
     categoryId?: string;
     classificationRule?: number;

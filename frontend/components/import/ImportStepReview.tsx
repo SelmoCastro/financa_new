@@ -4,9 +4,10 @@
 import React from 'react';
 import { AlertTriangle, Inbox, CheckSquare, X, Sparkles, Check, Loader2, ChevronDown } from 'lucide-react';
 import { Category } from '../../types';
-import { getCategoryEmoji } from '../../utils/categoryIcons';
+import { CategoryOptions } from '../CategoryOptions';
 import { ParsedTransaction, FilterMode } from './types';
 import { useCurrency } from '../../context/CurrencyContext';
+import { formatCurrencyAmount, formatCurrencyInput } from '../../utils/currencyInput';
 
 interface ImportStepReviewProps {
     parsedTxs: ParsedTransaction[];
@@ -132,8 +133,9 @@ interface TransactionRowProps {
 
 const TransactionRow: React.FC<TransactionRowProps> = ({
     tx, categories, onToggleSelect, onUpdateCategory, onUpdateAmount, onEditDescription,
-}) => (
-    <div className={`flex flex-col sm:flex-row items-center gap-6 p-6 rounded-[2rem] border transition-all duration-300 ${tx.isPreviouslyRejected
+}) => {
+    const { locale } = useCurrency();
+    return <div className={`flex flex-col sm:flex-row items-center gap-6 p-6 rounded-[2rem] border transition-all duration-300 ${tx.isPreviouslyRejected
         ? 'border-red-200 dark:border-red-500/30 bg-red-50/20 dark:bg-red-500/5'
         : tx.isPotentialDuplicate
             ? 'border-orange-200 dark:border-orange-500/30 bg-orange-50/40 dark:bg-orange-500/5'
@@ -149,8 +151,8 @@ const TransactionRow: React.FC<TransactionRowProps> = ({
             <div className="w-36 shrink-0">
                 <p className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-1">{tx.date.split('-').reverse().join('/')}</p>
                 <div className="relative group/amount">
-                    <input type="text" value={tx.amount.toFixed(2)}
-                        onChange={e => onUpdateAmount(tx.id, e.target.value)}
+                    <input type="text" inputMode="numeric" value={tx.amountInput ?? formatCurrencyAmount(Math.abs(tx.amount), locale)}
+                        onChange={e => onUpdateAmount(tx.id, formatCurrencyInput(e.target.value, locale))}
                         className={`w-full bg-transparent text-xl font-black tracking-tighter focus:outline-none border-b-2 border-transparent focus:border-cyan-500 transition-all ${
                             tx.type === 'INCOME' ? 'text-emerald-500' : 'text-slate-800 dark:text-white'
                         }`}
@@ -198,35 +200,15 @@ const TransactionRow: React.FC<TransactionRowProps> = ({
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3.5 text-xs font-black text-slate-600 dark:text-slate-300 focus:ring-4 focus:ring-cyan-500/10 outline-none transition-all appearance-none cursor-pointer"
                 >
                     <option value="" disabled>Selecione a categoria...</option>
-                    <optgroup label="Entradas (Rendas)">
-                        {categories.filter(c => c.type === 'INCOME').map(c => (
-                            <option key={c.id} value={c.id}>{getCategoryEmoji(c.icon)} {c.name}</option>
-                        ))}
-                    </optgroup>
-                    {tx.type === 'EXPENSE' && (
-                        <>
-                            <optgroup label="Necessidades (Essencial)">
-                                {categories.filter(c =>
-                                    ['Moradia', 'Contas Residenciais', 'Mercado / Padaria', 'Transporte Fixo', 'Combustível / Gasolina', 'Saúde e Farmácia', 'Educação', 'Impostos Anuais e Seguros', 'Impostos Mensais'].includes(c.name)
-                                ).map(c => (<option key={c.id} value={c.id}>{getCategoryEmoji(c.icon)} {c.name}</option>))}
-                            </optgroup>
-                            <optgroup label="Desejos (Estilo de Vida)">
-                                {categories.filter(c =>
-                                    ['Restaurante / Delivery', 'Transporte App', 'Lazer / Assinaturas', 'Compras / Vestuário', 'Cuidados Pessoais', 'Cuidados com Pets', 'Viagens'].includes(c.name)
-                                ).map(c => (<option key={c.id} value={c.id}>{getCategoryEmoji(c.icon)} {c.name}</option>))}
-                            </optgroup>
-                            <optgroup label="Objetivos (Quitação e Reserva)">
-                                {categories.filter(c =>
-                                    ['Aplicações / Poupança', 'Pagamento de Dívidas'].includes(c.name)
-                                ).map(c => (<option key={c.id} value={c.id}>{getCategoryEmoji(c.icon)} {c.name}</option>))}
-                            </optgroup>
-                        </>
+                    {tx.categoryId && !categories.some((category) => category.id === tx.categoryId && category.type === tx.type) && (
+                        <option value={tx.categoryId} disabled>{tx.categoryLegacy || 'Categoria atual'}</option>
                     )}
+                    <CategoryOptions categories={categories} type={tx.type} />
                 </select>
                 <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
                     <ChevronDown className="w-3 h-3" />
                 </div>
             </div>
         </div>
-    </div>
-);
+    </div>;
+};

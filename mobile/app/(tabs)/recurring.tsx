@@ -9,7 +9,7 @@ import { recurringService, RecurringTransactionDTO, WeightData } from '../../ser
 import { useCurrency } from '../../context/CurrencyContext';
 import { useTransactions } from '../../hooks/useTransactions';
 import { useFixedTransactions } from '../../hooks/useFixedTransactions';
-import { formatCurrencyInput, parseCurrencyToNumber } from '../../utils/currencyUtils';
+import { formatCurrencyAmount, formatCurrencyInput, parseCurrencyToNumber } from '../../utils/currencyUtils';
 import * as Haptics from 'expo-haptics';
 import api from '../../services/api';
 import { useOfflineActionGuard } from '../../hooks/useOfflineActionGuard';
@@ -25,7 +25,7 @@ export default function RecurringScreen() {
   const [recorrentes, setRecorrentes] = useState<OfflineRecurringTransaction[]>([]);
   const [weight, setWeight] = useState<WeightData | null>(null);
   const [loading, setLoading] = useState(true);
-  const { formatCurrency, currency } = useCurrency();
+  const { formatCurrency, locale } = useCurrency();
   const { ensureOnline } = useOfflineActionGuard();
   const { isOnline } = useNetworkStatus();
 
@@ -100,7 +100,7 @@ export default function RecurringScreen() {
   const openEdit = (r: RecurringTransactionDTO) => {
     setEditing(r);
     setDesc(r.description);
-    setAmount(formatCurrencyInput(String(Math.round(Number(r.amount) * 100)), currency));
+    setAmount(formatCurrencyAmount(r.amount, locale));
     setTrType(r.type);
     setDueDay(String(r.dueDay));
     setModalVisible(true);
@@ -474,11 +474,7 @@ export default function RecurringScreen() {
                   style={{ backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 16, padding: 16, fontSize: 16, fontWeight: '600', color: '#1e293b' }}
                   placeholder="0,00" placeholderTextColor="#94a3b8" keyboardType="numeric"
                   value={amount}
-                  onChangeText={setAmount}
-                  onBlur={() => {
-                    const parsed = parseCurrencyToNumber(amount);
-                    if (parsed > 0) setAmount(parsed.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-                  }}
+                  onChangeText={(text) => setAmount(formatCurrencyInput(text, locale))}
                 />
               </View>
               <View style={{ flex: 1 }}>

@@ -42,7 +42,7 @@ export class CreateTransactionDto {
 
   @IsUUID()
   @IsOptional()
-  categoryId?: string;
+  categoryId?: string | null;
 
   @IsString()
   @IsOptional()
