@@ -19,3 +19,5 @@ A API reutiliza `/opt/finanza/backend/.env` e o PostgreSQL existente em `127.0.0
 - Consulte os logs em GitHub Actions e, na VPS, use `docker compose` com o arquivo da revisão ativa e `FINANZA_COMMIT` igual ao SHA ativo.
 
 A produção usa o histórico Prisma do banco existente. A migration histórica `20260418_add_budget_goal_indexes` já consta como aplicada na VPS. Em um banco vazio, ela falha porque depende da coluna `deletedAt`; o provisionamento de um banco novo precisa corrigir essa sequência separadamente.
+
+O Nginx serve o HTML com `Cache-Control: no-store`. O deploy publica os assets com hash no diretório persistente `/var/www/finanzaai.tech/asset-cache/assets` antes de trocar o frontend. O deploy mantém os arquivos usados pelas duas revisões mais recentes e remove arquivos fora desse conjunto após 30 dias sem uso por um deploy.

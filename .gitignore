@@ -90,6 +90,7 @@ backend/test/
 !/deploy/README.md
 !/deploy/compose.vps.yaml
 !/deploy/deploy-vps.sh
+!/deploy/frontend-assets.sh
 !/deploy/route-finanza.py
 
 # Server docs that are reference-only

@@ -1,4 +1,4 @@
-"""Switch only the FinanzaAI upstreams in the shared Hostinger Nginx config."""
+"""Configure the FinanzaAI upstreams without changing the other sites."""
 import sys
 from pathlib import Path
 
@@ -13,13 +13,42 @@ legacy_assets = "root /opt/finanza/frontend/dist;\n        try_files $uri $uri/ 
 legacy_home = "root /opt/finanza/frontend/dist;\n        try_files $uri $uri/ /index.html;"
 new_api = "proxy_pass http://127.0.0.1:3100/v1/;"
 new_web = "proxy_pass http://127.0.0.1:3180;"
-if server.count(new_api) == 2 and server.count(new_web) == 2:
-    sys.stdout.write(config)
-    sys.exit(0)
-if server.count(legacy_api) != 2 or any(
-    server.count(block) != 1 for block in (legacy_assets, legacy_home)
+
+if server.count(legacy_api) == 2 and all(
+    server.count(block) == 1 for block in (legacy_assets, legacy_home)
 ):
-    sys.exit("FinanzaAI Nginx routes differ from the expected legacy layout")
-server = server.replace(legacy_api, new_api)
-server = server.replace(legacy_assets, new_web).replace(legacy_home, new_web)
+    server = server.replace(legacy_api, new_api)
+    server = server.replace(legacy_assets, new_web).replace(legacy_home, new_web)
+if server.count(new_api) != 2:
+    sys.exit("FinanzaAI API routes differ from the expected layout")
+
+old_assets = f'''location /assets/ {{
+        client_max_body_size 15m;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        {new_web}
+    }}'''
+new_assets = '''location /assets/ {
+        client_max_body_size 15m;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        root /var/www/finanzaai.tech/asset-cache;
+        try_files $uri =404;
+    }'''
+old_home = f'''location / {{
+        client_max_body_size 15m;
+        {new_web}
+    }}'''
+new_home = f'''location / {{
+        client_max_body_size 15m;
+        {new_web}
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-store" always;
+    }}'''
+for old_block, new_block in ((old_assets, new_assets), (old_home, new_home)):
+    if server.count(old_block) == 1:
+        server = server.replace(old_block, new_block)
+    elif server.count(new_block) != 1:
+        sys.exit("FinanzaAI frontend routes differ from the expected layout")
+
 sys.stdout.write(server + separator + rest)
