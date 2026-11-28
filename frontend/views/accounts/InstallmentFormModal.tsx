@@ -4,7 +4,7 @@
 import React, { useState } from "react";
 import { X } from "lucide-react";
 import { useCurrency } from "../../context/CurrencyContext";
-import { formatCurrencyInput } from "../../utils/currencyInput";
+import { formatCurrencyAmount, formatCurrencyInput } from "../../utils/currencyInput";
 import { parseFlexibleCurrency } from "../../utils/currency";
 import { InstallFormData, InstallmentPreview } from "./types";
 
@@ -158,7 +158,7 @@ export const InstallmentFormModal: React.FC<InstallmentFormModalProps> = ({
                       const equalShare = count > 0 ? totalNum / count : 0;
                       setInstallmentAmounts?.(
                         Array.from({ length: count }, () =>
-                          equalShare.toFixed(2).replace(".", ","),
+                          formatCurrencyAmount(equalShare, locale),
                         ),
                       );
                     } else {

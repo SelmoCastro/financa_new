@@ -6,6 +6,8 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { INVOICE_PAYMENT_PREFIX, invoicePaymentFilter } from './invoice-payment';
 import { PayInvoiceDto } from './dto/pay-invoice.dto';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -52,8 +54,13 @@ export class CreditCardInvoiceService {
   /**
    * Valida que a fatura pertence ao usuário (via cartão) e retorna o registro.
    */
-  private async getInvoiceOrThrow(invoiceId: string, userId: string) {
-    const invoice = await this.prisma.creditCardInvoice.findFirst({
+  private async lockInvoice(tx: Prisma.TransactionClient, invoiceId: string, userId: string) {
+    await tx.$queryRaw`
+      SELECT id FROM "CreditCardInvoice"
+      WHERE id = ${invoiceId} AND "userId" = ${userId}
+      FOR UPDATE
+    `;
+    const invoice = await tx.creditCardInvoice.findFirst({
       where: { id: invoiceId, userId },
       include: { creditCard: true },
     });
@@ -361,85 +368,70 @@ export class CreditCardInvoiceService {
    * - Se a fatura já está paga (isPaid=true), lança erro
    */
   async payInvoice(invoiceId: string, dto: PayInvoiceDto, userId: string) {
-    const invoice = await this.getInvoiceOrThrow(invoiceId, userId);
+    return this.prisma.$transaction(async (tx) =>
+      (await this.payInvoiceInTransaction(tx, invoiceId, dto, userId)).invoice,
+    );
+  }
+
+  async payInvoiceInTransaction(
+    tx: Prisma.TransactionClient,
+    invoiceId: string,
+    dto: PayInvoiceDto,
+    userId: string,
+  ) {
+    const invoice = await this.lockInvoice(tx, invoiceId, userId);
     if (invoice.isPaid) {
       throw new BadRequestException('Esta fatura já está paga');
     }
 
-    // Valida que a conta de débito pertence ao usuário
-    const account = await this.prisma.account.findFirst({
-      where: { id: dto.accountId, userId, deletedAt: null },
+    const totalCents = Math.round(decryptAmount(invoice.totalAmount, this.encryption) * 100);
+    const paidCents = Math.round(decryptAmount(invoice.paidAmount, this.encryption) * 100);
+    const remainingCents = totalCents - paidCents;
+    const payCents = dto.amount === undefined ? remainingCents : Math.round(dto.amount * 100);
+    if (payCents <= 0) throw new BadRequestException('Valor de pagamento deve ser positivo');
+    if (payCents > remainingCents) {
+      throw new BadRequestException(`Valor de pagamento excede o valor restante (${remainingCents / 100})`);
+    }
+
+    const [account] = await tx.$queryRaw<{ balance: string }[]>`
+      SELECT balance FROM "Account"
+      WHERE id = ${dto.accountId} AND "userId" = ${userId} AND "deletedAt" IS NULL
+      FOR UPDATE
+    `;
+    if (!account) throw new NotFoundException('Conta não encontrada');
+    if (Math.round(decryptAmount(account.balance, this.encryption) * 100) < payCents) {
+      throw new BadRequestException('Saldo insuficiente para pagar a fatura');
+    }
+
+    const amount = payCents / 100;
+    await atomicBalanceUpdate(tx, dto.accountId, userId, -amount, this.encryption);
+    const newPaidCents = paidCents + payCents;
+    const isPaid = newPaidCents === totalCents;
+    const updated = await tx.creditCardInvoice.update({
+      where: { id: invoiceId },
+      data: {
+        paidAmount: encryptAmount(newPaidCents / 100, this.encryption),
+        isPaid,
+        paidAt: isPaid ? new Date() : null,
+      },
+      include: {
+        transactions: { include: { category: true } },
+        creditCard: true,
+      },
     });
-    if (!account) {
-      throw new NotFoundException(
-        'Conta não encontrada ou não pertence a este usuário',
-      );
-    }
 
-    const remaining =
-      decryptAmount(invoice.totalAmount, this.encryption) -
-      decryptAmount(invoice.paidAmount, this.encryption);
-    const payAmount = dto.amount !== undefined ? dto.amount : remaining;
-
-    if (payAmount <= 0) {
-      throw new BadRequestException('Valor de pagamento deve ser positivo');
-    }
-
-    if (payAmount > remaining) {
-      throw new BadRequestException(
-        `Valor de pagamento (${payAmount}) excede o valor restante (${remaining})`,
-      );
-    }
-
-    return this.prisma.$transaction(async (tx) => {
-      // Debita da conta using atomic balance update with overdraft check
-      await atomicBalanceUpdate(
-        tx,
-        dto.accountId,
+    const payment = await tx.transaction.create({
+      data: {
+        description: `${INVOICE_PAYMENT_PREFIX} ${invoice.creditCard.name} - ${String(invoice.referenceMonth).padStart(2, '0')}/${invoice.referenceYear}`,
+        amount: encryptAmount(amount, this.encryption),
+        date: new Date(),
+        type: 'EXPENSE',
+        accountId: dto.accountId,
+        invoiceId,
         userId,
-        -payAmount,
-        this.encryption,
-        true,
-      );
-
-      const newPaidAmount =
-        decryptAmount(invoice.paidAmount, this.encryption) + payAmount;
-      const isPaid =
-        newPaidAmount >= decryptAmount(invoice.totalAmount, this.encryption);
-
-      // Atualiza a fatura (updateMany não aceita include, fazemos em seguida)
-      await tx.creditCardInvoice.updateMany({
-        where: { id: invoiceId, userId },
-        data: {
-          paidAmount: encryptAmount(newPaidAmount, this.encryption),
-          isPaid,
-          paidAt: isPaid ? new Date() : null,
-        },
-      });
-
-      const updated = await tx.creditCardInvoice.findUnique({
-        where: { id: invoiceId },
-        include: {
-          transactions: { include: { category: true } },
-          creditCard: true,
-        },
-      });
-
-      // Cria transação de pagamento da fatura para rastreabilidade
-      await tx.transaction.create({
-        data: {
-          description: `Pagamento fatura ${invoice.creditCard.name} - ${String(invoice.referenceMonth).padStart(2, '0')}/${invoice.referenceYear}`,
-          amount: encryptAmount(payAmount, this.encryption),
-          date: new Date(),
-          type: 'EXPENSE',
-          accountId: dto.accountId,
-          invoiceId,
-          userId,
-        },
-      });
-
-      return updated;
+      },
     });
+    return { invoice: updated, amount, transactionId: payment.id };
   }
 
   /**
@@ -537,18 +529,18 @@ export class CreditCardInvoiceService {
    * - Deleta a fatura
    */
   async remove(invoiceId: string, userId: string) {
-    await this.getInvoiceOrThrow(invoiceId, userId);
     return this.prisma.$transaction(async (tx) => {
+      await this.lockInvoice(tx, invoiceId, userId);
       // 1. Busca transações de PAGAMENTO vinculadas a esta fatura
       //    (criadas pelo payInvoice — são EXPENSE com accountId + invoiceId)
       const paymentTxs = await tx.transaction.findMany({
         where: {
+          ...invoicePaymentFilter,
           invoiceId,
           userId,
           deletedAt: null,
           type: 'EXPENSE',
           accountId: { not: null },
-          description: { startsWith: 'Pagamento fatura' },
         },
         select: { id: true, amount: true, accountId: true },
       });

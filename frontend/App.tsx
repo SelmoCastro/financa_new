@@ -32,10 +32,9 @@ const AppContent: React.FC = () => {
     addTransaction, updateTransaction, deleteTransaction
   } = useData();
 
-  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [transactionEditor, setTransactionEditor] = useState<'new' | Transaction | null>(null);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
-  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [isEmailVerified, setIsEmailVerified] = useState(false);
   const [showVerifyBanner, setShowVerifyBanner] = useState(true);
   const [isResendingEmail, setIsResendingEmail] = useState(false);
@@ -57,14 +56,14 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isFormOpen) { setIsFormOpen(false); setEditingTransaction(null); }
-        else if (isImportOpen) setIsImportOpen(false);
+        if (transactionEditor) return;
+        if (isImportOpen) setIsImportOpen(false);
         else if (isFeedbackOpen) setIsFeedbackOpen(false);
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isFormOpen, isImportOpen, isFeedbackOpen]);
+  }, [transactionEditor, isImportOpen, isFeedbackOpen]);
 
   // Persiste o tema atual entre recargas e também respeita o modo escuro do documento HTML.
   useEffect(() => {
@@ -117,17 +116,6 @@ const AppContent: React.FC = () => {
     });
   }, [transactions, selectedDate]);
 
-  const handleAddTransaction = async (newTx: Omit<Transaction, 'id'>) => {
-    await addTransaction(newTx);
-    setIsFormOpen(false);
-  };
-
-  const handleUpdateTransaction = async (updatedTx: Transaction) => {
-    await updateTransaction(updatedTx);
-    setEditingTransaction(null);
-    setIsFormOpen(false);
-  };
-
   const handleDeleteTransaction = async (id: string) => {
     if (confirm('Deseja realmente excluir este lançamento?')) {
       await deleteTransaction(id);
@@ -150,11 +138,12 @@ const AppContent: React.FC = () => {
   };
 
   const handleOpenTransactionForm = () => {
+    if (isLoading) return;
     // A aplicação força a existência de conta antes do primeiro lançamento para evitar transações órfãs.
     if (accounts.length === 0) {
       addToast('Crie primeiro uma Conta para poder realizar lançamentos financeiros!', 'error');
       setActiveTab('accounts');
-    } else { setIsFormOpen(true); }
+    } else { setTransactionEditor('new'); }
   };
 
   return (
@@ -209,12 +198,14 @@ const AppContent: React.FC = () => {
               onOpenImport={() => setIsImportOpen(true)}
             />
             <button
+              type="button"
+              aria-haspopup="dialog"
+              disabled={isLoading}
               onClick={handleOpenTransactionForm}
-              className="flex items-center gap-2 px-4 sm:px-6 py-2.5 sm:py-3 bg-cyan-600 text-white rounded-2xl hover:bg-cyan-700 font-black text-[10px] sm:text-xs uppercase tracking-widest shadow-lg shadow-cyan-200 dark:shadow-none transition-all active:scale-95 whitespace-nowrap group"
+              className="hidden md:flex items-center gap-2 px-4 sm:px-6 py-2.5 sm:py-3 bg-cyan-600 text-white rounded-2xl hover:bg-cyan-700 font-black text-[10px] sm:text-xs uppercase tracking-widest shadow-lg shadow-cyan-200 dark:shadow-none transition-all active:scale-95 whitespace-nowrap group"
             >
               <Plus className="w-4 h-4 sm:w-5 h-5 group-hover:rotate-90 transition-transform duration-300" />
-              <span className="hidden sm:inline">{t('header.newTransaction')}</span>
-              <span className="sm:hidden">{t('header.newTransactionMobile')}</span>
+              <span>{t('header.newTransaction')}</span>
             </button>
           </div>
         </header>
@@ -256,7 +247,7 @@ const AppContent: React.FC = () => {
                 onAddAccount={() => setActiveTab('accounts')}
                 onAddTransaction={handleOpenTransactionForm}
                 onAddBudget={() => setActiveTab('budgets')}
-                onEditTransaction={(tx) => { setEditingTransaction(tx); setIsFormOpen(true); }}
+                onEditTransaction={setTransactionEditor}
                 onDeleteTransaction={handleDeleteTransaction}
                 onLogout={handleLogout}
                 onUserNameChange={(name) => setUserName(name)}
@@ -267,16 +258,15 @@ const AppContent: React.FC = () => {
         </main>
       </div>
 
-      {isFormOpen && (
+      {transactionEditor && (
         <TransactionForm
-          onAdd={handleAddTransaction}
-          onUpdate={handleUpdateTransaction}
-          onClose={() => { setIsFormOpen(false); setEditingTransaction(null); }}
-          existingCategories={Array.isArray(transactions) ? Array.from(new Set(transactions.map(t => typeof t.category === 'object' && t.category !== null ? t.category.name : t.categoryLegacy || 'Outros'))).filter(Boolean) : []}
-          editingTransaction={editingTransaction}
+          key={transactionEditor === 'new' ? 'new' : transactionEditor.id}
+          onAdd={addTransaction}
+          onUpdate={updateTransaction}
+          onClose={() => setTransactionEditor(null)}
+          editingTransaction={transactionEditor === 'new' ? null : transactionEditor}
           accounts={accounts}
           creditCards={creditCards}
-          categories={categories}
         />
       )}
 
@@ -299,10 +289,14 @@ const AppContent: React.FC = () => {
         <FeedbackModal onClose={() => setIsFeedbackOpen(false)} />
       )}
 
-      {!isFormOpen && !isImportOpen && (
+      {!transactionEditor && !isImportOpen && !isFeedbackOpen && (
         <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-label={t('header.newTransactionTitle')}
+          disabled={isLoading}
           onClick={handleOpenTransactionForm}
-          className="fixed lg:hidden bottom-20 right-4 z-50 bg-cyan-600 hover:bg-cyan-700 text-white w-14 h-14 rounded-full shadow-2xl flex items-center justify-center transition-transform active:scale-95 group"
+          className="fixed md:hidden bottom-20 right-4 z-50 bg-cyan-600 hover:bg-cyan-700 text-white w-14 h-14 rounded-full shadow-2xl flex items-center justify-center transition-transform active:scale-95 group"
           title={t('header.newTransactionTitle')}
           style={{ boxShadow: '0 10px 25px -5px rgba(6, 182, 212, 0.4)' }}
         >

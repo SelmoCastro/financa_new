@@ -11,6 +11,8 @@ import api from '../services/api';
 import { ACCOUNT_TYPE_LABELS } from '../types';
 import * as Haptics from 'expo-haptics';
 import { useOfflineActionGuard } from '../hooks/useOfflineActionGuard';
+import { useCurrency } from '../context/CurrencyContext';
+import { formatCurrencyAmount, formatCurrencyInput, parseCurrencyToNumber } from '../utils/currencyUtils';
 
 const ERROR_MESSAGES: Record<string, string> = {
     no_data_found: 'Não foi possível identificar transações neste documento. Verifique se é um comprovante financeiro válido e tente com uma imagem mais nítida.',
@@ -58,6 +60,7 @@ export function ImportModal({ visible, onClose, onSuccess, categories, accounts 
     const [activeTxId, setActiveTxId] = useState<string | null>(null);
     const [isAccountDropdownOpen, setIsAccountDropdownOpen] = useState(false);
     const { ensureOnline } = useOfflineActionGuard();
+    const { locale } = useCurrency();
 
     const getFilteredGroups = (type: 'INCOME' | 'EXPENSE') => {
         const groups: Record<string, any[]> = {
@@ -278,18 +281,26 @@ export function ImportModal({ visible, onClose, onSuccess, categories, accounts 
         ));
     };
 
-    const updateTransactionAmount = (id: string, rawValue: string) => {
-        const cleaned = rawValue.replace(/[^0-9.,]/g, '').replace(',', '.');
-        const amount = parseFloat(cleaned);
-        if (!isNaN(amount) && amount >= 0) {
-            setTransactions(prev => prev.map(t => t.id === id ? { ...t, amount } : t));
-        }
+    const updateTransactionAmount = (id: string, value: string) => {
+        const amountInput = formatCurrencyInput(value, locale);
+        setTransactions(prev => prev.map(t => t.id === id ? { ...t, amountInput } : t));
     };
 
     const handleConfirm = async () => {
-        const selectedTxs = transactions.filter(t => t.selected);
+        const selectedTxs = transactions.filter(t => t.selected).map(({ amountInput, ...transaction }) => {
+            const amount = amountInput === undefined
+                ? Number(transaction.amount)
+                : parseCurrencyToNumber(amountInput) * (transaction.type === 'TRANSFER' && transaction.amount < 0 ? -1 : 1);
+            return { ...transaction, amount, accountId: selectedAccountId };
+        });
         if (selectedTxs.length === 0) {
             Alert.alert('Aviso', 'Nenhuma transação selecionada para importação.');
+            return;
+        }
+
+        if (selectedTxs.some(t => !Number.isFinite(t.amount) ||
+            (t.type === 'TRANSFER' ? t.amount === 0 : t.amount <= 0))) {
+            Alert.alert('Atenção', 'Informe um valor maior que zero para cada lançamento selecionado.');
             return;
         }
 
@@ -297,23 +308,17 @@ export function ImportModal({ visible, onClose, onSuccess, categories, accounts 
         if (missingCategory) {
             Alert.alert('Atenção', 'Algumas transações estão sem categoria. Isso pode poluir os relatórios. Deseja continuar?', [
                 { text: 'Revisar', style: 'cancel' },
-                { text: 'Continuar', onPress: submitImport }
+                { text: 'Continuar', onPress: () => submitImport(selectedTxs) }
             ]);
             return;
         }
 
-        submitImport();
+        submitImport(selectedTxs);
     };
 
-    const submitImport = async () => {
+    const submitImport = async (selectedTxs: any[]) => {
         setLoading(true);
         try {
-            const selectedTxs = transactions.filter(t => t.selected).map(t => ({
-                ...t,
-                // Garantir accountId
-                accountId: selectedAccountId
-            }));
-
             await api.post('/transactions/import/confirm', {
                 transactions: selectedTxs,
                 rejectedFitIds: rejectedIds
@@ -562,9 +567,9 @@ export function ImportModal({ visible, onClose, onSuccess, categories, accounts 
                                             <Text style={styles.txDesc} numberOfLines={1}>{tx.description}</Text>
                                             <TextInput
                                                 style={[styles.txAmountInput, { color: tx.amount < 0 ? '#e11d48' : '#059669' }]}
-                                                value={Math.abs(tx.amount).toFixed(2)}
+                                                value={tx.amountInput ?? formatCurrencyAmount(Math.abs(tx.amount), locale)}
                                                 onChangeText={(val) => updateTransactionAmount(tx.id, val)}
-                                                keyboardType="decimal-pad"
+                                                keyboardType="numeric"
                                                 returnKeyType="done"
                                                 underlineColorAndroid="transparent"
                                             />

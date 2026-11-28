@@ -1,6 +1,7 @@
 /**
  * Service do domínio de transações financeiras; concentra as regras de negócio, validações e operações de banco ligadas a este fluxo.
  */
+import { isInvoicePayment } from '../credit-card-invoices/invoice-payment';
 import {
   Injectable,
   NotFoundException,
@@ -84,12 +85,14 @@ export class TransactionsService {
         );
     }
 
+    const cashAccountId = type === TransactionType.EXPENSE && creditCardId ? null : accountId;
+
     return this.prisma.$transaction(async (tx) => {
       // CRITICAL: Balance check + row lock before EXPENSE to prevent overdraft
-      if (type === TransactionType.EXPENSE && accountId) {
+      if (type === TransactionType.EXPENSE && cashAccountId) {
         const rows = await tx.$queryRaw<
           AccountRow[]
-        >`SELECT id, "userId", balance, "deletedAt" FROM "Account" WHERE id = ${accountId} AND "userId" = ${userId} FOR UPDATE`;
+        >`SELECT id, "userId", balance, "deletedAt" FROM "Account" WHERE id = ${cashAccountId} AND "userId" = ${userId} FOR UPDATE`;
         const account = rows[0];
         if (!account) throw new NotFoundException('Account not found');
         const currentBalance = decryptAmount(account.balance, this.encryption);
@@ -103,6 +106,7 @@ export class TransactionsService {
       const transaction = await tx.transaction.create({
         data: {
           ...createTransactionDto,
+          accountId: cashAccountId,
           amount: encryptedAmount,
           date,
           userId,
@@ -110,7 +114,7 @@ export class TransactionsService {
         include: { category: true },
       });
 
-      if (accountId) {
+      if (cashAccountId) {
         const adjustment =
           type === TransactionType.INCOME
             ? amount
@@ -120,7 +124,7 @@ export class TransactionsService {
         if (adjustment !== 0) {
           await atomicBalanceUpdate(
             tx,
-            accountId,
+            cashAccountId,
             userId,
             adjustment,
             this.encryption,
@@ -375,6 +379,10 @@ export class TransactionsService {
 
       if (!oldTx) return null;
 
+      if (isInvoicePayment(oldTx)) {
+        throw new BadRequestException('Gerencie este pagamento pela fatura.');
+      }
+
       const oldTxType = oldTx.type as TransactionType;
 
       // VULN-05: Lock the old account row with userId scoping
@@ -411,10 +419,17 @@ export class TransactionsService {
           : decryptAmount(oldTx.amount, this.encryption);
       const newType = updateTransactionDto.type ?? oldTxType;
 
-      let newAccountId = oldTx.accountId;
-      if (updateTransactionDto.accountId !== undefined) {
-        newAccountId = updateTransactionDto.accountId;
-      }
+      const newCardId = updateTransactionDto.creditCardId === undefined
+        ? oldTx.creditCardId
+        : updateTransactionDto.creditCardId;
+      // A associação de compras antigas indica um débito já registrado.
+      const keepsLegacyDebit = oldTxType === TransactionType.EXPENSE &&
+        Boolean(oldTx.creditCardId && oldTx.accountId && oldTx.creditCardId === newCardId);
+      const newAccountId = newType === TransactionType.EXPENSE && newCardId && !keepsLegacyDebit
+        ? null
+        : updateTransactionDto.accountId === undefined
+          ? oldTx.accountId
+          : updateTransactionDto.accountId;
 
       // VULN-05: Lock the new account row if it's different from the old one
       if (newAccountId && newAccountId !== oldTx.accountId) {
@@ -444,6 +459,7 @@ export class TransactionsService {
         where: { id, userId, ...(version !== undefined ? { version } : {}) },
         data: {
           ...updateRest,
+          accountId: newAccountId,
           amount: updateAmount
             ? encryptAmount(Number(updateAmount), this.encryption)
             : undefined,
@@ -500,6 +516,10 @@ export class TransactionsService {
       });
 
       if (!oldTx) return { count: 0 };
+
+      if (isInvoicePayment(oldTx)) {
+        throw new BadRequestException('Gerencie este pagamento pela fatura.');
+      }
 
       const oldTxType = oldTx.type as TransactionType;
 

@@ -8,20 +8,16 @@ import {
   UseGuards,
   VERSION_NEUTRAL,
 } from '@nestjs/common';
-import { AppService } from './app.service';
-import { AuthGuard } from '@nestjs/passport';
-import { AdminGuard } from './common/guards/admin.guard';
 import { SkipThrottle } from '@nestjs/throttler';
 import { PrismaService } from './prisma/prisma.service';
+import { AuthGuard } from '@nestjs/passport';
+import { AdminGuard } from './common/guards/admin.guard';
 
 @Controller({
   version: VERSION_NEUTRAL,
 })
 export class AppController {
-  constructor(
-    private readonly appService: AppService,
-    private readonly prisma: PrismaService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   @Get()
   getHello(): string {

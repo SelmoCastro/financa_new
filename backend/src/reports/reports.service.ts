@@ -1,6 +1,7 @@
 /**
  * Service do domínio de relatórios e indicadores; concentra as regras de negócio, validações e operações de banco ligadas a este fluxo.
  */
+import { invoicePaymentFilter } from '../credit-card-invoices/invoice-payment';
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/services/encryption.service';
@@ -28,8 +29,9 @@ export class ReportsService {
       Date.UTC(targetYear, targetMonth + 1, 0, 23, 59, 59, 999),
     );
 
-    const filterOutTransfers = {
+    const operatingTransactions = {
       transferGroupId: null,
+      NOT: invoicePaymentFilter,
     };
 
     // 1. General Balance (sum of encrypted account balances)
@@ -47,7 +49,7 @@ export class ReportsService {
       where: {
         userId,
         deletedAt: null,
-        ...filterOutTransfers,
+        ...operatingTransactions,
         date: { gte: startOfMonth, lte: endOfMonth },
       },
       select: { type: true, amount: true },
@@ -73,7 +75,7 @@ export class ReportsService {
       where: {
         userId,
         deletedAt: null,
-        ...filterOutTransfers,
+        ...operatingTransactions,
         date: { gte: startOfPrevMonth, lte: endOfPrevMonth },
       },
       select: { type: true, amount: true },
@@ -106,7 +108,7 @@ export class ReportsService {
         userId,
         type: 'EXPENSE',
         deletedAt: null,
-        ...filterOutTransfers,
+        ...operatingTransactions,
         date: { gte: startOfMonth, lte: endOfMonth },
       },
       select: { categoryId: true, categoryLegacy: true, amount: true },
@@ -230,7 +232,7 @@ export class ReportsService {
       where: {
         userId,
         deletedAt: null,
-        ...filterOutTransfers,
+        ...operatingTransactions,
         date: { gte: twelveMonthsAgo, lte: endOfMonth },
       },
       select: { date: true, amount: true, type: true },

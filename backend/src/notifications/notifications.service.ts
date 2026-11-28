@@ -7,6 +7,8 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { CreditCardInvoiceService } from '../credit-card-invoices/credit-card-invoices.service';
+import { lockNotificationOccurrence, notificationMonth } from './notification-occurrence';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/services/encryption.service';
 import {
@@ -26,6 +28,7 @@ type NotificationActionMeta = {
   currentInstallment?: number | null;
   installmentCount?: number | null;
   installmentId?: string;
+  recurringTransactionId?: string;
 };
 
 type NotificationCreateData = {
@@ -42,10 +45,11 @@ export class NotificationsService {
   constructor(
     private prisma: PrismaService,
     private encryption: EncryptionService,
+    private invoices: CreditCardInvoiceService,
   ) {}
 
-  async create(userId: string, data: NotificationCreateData) {
-    return this.prisma.notification.create({
+  async create(userId: string, data: NotificationCreateData, tx: Prisma.TransactionClient = this.prisma) {
+    return tx.notification.create({
       data: {
         userId,
         title: data.title,
@@ -57,6 +61,28 @@ export class NotificationsService {
           ? structuredClone(data.actionMeta)
           : undefined,
       },
+    });
+  }
+
+  async createMonthlyAction(
+    userId: string,
+    data: NotificationCreateData,
+    source: { key: 'recurringTransactionId' | 'installmentId'; id: string },
+    date: Date,
+  ) {
+    const month = notificationMonth(date);
+    return this.prisma.$transaction(async (tx) => {
+      await lockNotificationOccurrence(tx, data.type, source.id, month.gte);
+      const existing = await tx.notification.findFirst({
+        where: {
+          userId,
+          type: data.type,
+          createdAt: month,
+          actionMeta: { path: [source.key], equals: source.id },
+        },
+        select: { id: true },
+      });
+      return existing ? null : this.create(userId, data, tx);
     });
   }
 
@@ -112,6 +138,7 @@ export class NotificationsService {
       currentInstallment: this.getNullableNumber(meta.currentInstallment),
       installmentCount: this.getNullableNumber(meta.installmentCount),
       installmentId: this.getString(meta.installmentId),
+      recurringTransactionId: this.getString(meta.recurringTransactionId),
     };
   }
 
@@ -154,237 +181,128 @@ export class NotificationsService {
    * - postpone: apenas marca como lida
    */
   async handleAction(id: string, action: string, userId: string) {
-    const notif = await this.prisma.notification.findFirst({
-      where: { id, userId },
-    });
-    if (!notif) throw new NotFoundException('Notificação não encontrada');
+    const where = { id, userId };
+    const notification = await this.prisma.notification.findFirst({ where });
+    if (!notification) throw new NotFoundException('Notificação não encontrada');
 
-    const meta = this.parseActionMeta(notif.actionMeta);
-
-    if (action === 'confirm') {
-      // ACTION_INVOICE_DUE: pay the credit card invoice
-      if (notif.type === 'ACTION_INVOICE_DUE') {
-        const invoiceId = meta.invoiceId;
-        const accountId = meta.accountId;
-        let amount = meta.amount;
-
-        if (!invoiceId || !accountId) {
-          throw new BadRequestException('Dados da fatura incompletos');
-        }
-
-        // If amount is null/NaN (from old notifications with encrypted values),
-        // recalculate from the invoice itself
-        if (!amount || isNaN(amount)) {
-          const invoice = await this.prisma.creditCardInvoice.findFirst({
-            where: { id: invoiceId, userId },
-          });
-          if (invoice) {
-            const total = decryptAmount(invoice.totalAmount, this.encryption);
-            const paid = decryptAmount(invoice.paidAmount, this.encryption);
-            amount = total - paid;
-          }
-        }
-
-        if (!amount || isNaN(amount)) {
-          throw new BadRequestException(
-            'Valor da fatura indisponível — exclua esta notificação',
-          );
-        }
-        const invoiceAmount = amount;
-
-        // Use interactive transaction for atomicity
-        await this.prisma.$transaction(async (tx) => {
-          // 1. Lock and verify the account
-          const rows = await tx.$queryRaw<
-            { id: string; balance: string }[]
-          >`SELECT id, balance FROM "Account" WHERE id = ${accountId} AND "userId" = ${userId} AND "deletedAt" IS NULL FOR UPDATE`;
-
-          if (!rows[0]) {
-            throw new BadRequestException(
-              'Conta não encontrada ou não pertence a este usuário',
-            );
-          }
-          const currentBalance = decryptAmount(
-            rows[0].balance,
-            this.encryption,
-          );
-          if (currentBalance < invoiceAmount) {
-            throw new BadRequestException(
-              'Saldo insuficiente para pagar a fatura',
-            );
-          }
-
-          // 2. Debit the account using atomic encrypted balance update
-          await atomicBalanceUpdate(
-            tx,
-            accountId,
-            userId,
-            -invoiceAmount,
-            this.encryption,
-          );
-
-          // 3. Update the invoice (paidAmount is now a String field, verify ownership first)
-          const existingInvoice = await tx.creditCardInvoice.findFirst({
-            where: { id: invoiceId, userId },
-          });
-          if (!existingInvoice) {
-            throw new BadRequestException(
-              'Fatura não encontrada ou não pertence a este usuário',
-            );
-          }
-          await tx.creditCardInvoice.updateMany({
-            where: { id: invoiceId, userId },
-            data: {
-              paidAmount: encryptAmount(
-                decryptAmount(existingInvoice.paidAmount, this.encryption) +
-                  invoiceAmount,
-                this.encryption,
-              ),
-              isPaid: true,
-              paidAt: new Date(),
-            },
-          });
-
-          // 4. Create a traceability transaction (amount is now encrypted string)
-          await tx.transaction.create({
-            data: {
-              description: meta.description || `Pagamento fatura`,
-              amount: encryptAmount(invoiceAmount, this.encryption),
-              date: new Date(),
-              type: 'EXPENSE',
-              accountId,
-              userId,
-            },
-          });
-
-          // 5. Mark notification as read (scoped to user)
-          await tx.notification.updateMany({
-            where: { id, userId },
-            data: { isRead: true },
-          });
-        });
-
-        return {
-          success: true,
-          invoiceId,
-          message: `Fatura paga com sucesso! R$ ${invoiceAmount.toFixed(2)} debitado da conta.`,
-        };
-      }
-
-      if (
-        notif.type === 'ACTION_RECURRING' ||
-        notif.type === 'ACTION_INSTALLMENT'
-      ) {
-        const amount = meta.amount;
-        const type = meta.transactionType || 'EXPENSE';
-
-        // Guard against null/NaN amount (from old notifications)
-        if (amount == null || isNaN(Number(amount))) {
-          throw new BadRequestException(
-            'Valor da notificação indisponível — exclua e aguarde a próxima',
-          );
-        }
-        const numericAmount = amount;
-
-        const [transaction] = await this.prisma.$transaction(async (tx) => {
-          // 1. If accountId present, verify ownership AND sufficient balance (atomic)
-          if (meta.accountId) {
-            const lockedRows = await tx.$queryRaw<
-              { id: string; balance: string }[]
-            >`SELECT id, balance FROM "Account" WHERE id = ${meta.accountId} AND "userId" = ${userId} AND "deletedAt" IS NULL FOR UPDATE`;
-            if (!lockedRows[0]) {
-              throw new BadRequestException(
-                'Conta não encontrada ou não pertence a este usuário',
-              );
-            }
-            if (type === 'EXPENSE') {
-              const bal = decryptAmount(lockedRows[0].balance, this.encryption);
-              if (bal < numericAmount) {
-                throw new BadRequestException(
-                  'Saldo insuficiente para esta operação',
-                );
-              }
-            }
-          }
-
-          // 2. Create the transaction (amount is now encrypted string)
-          const txn = await tx.transaction.create({
-            data: {
-              description: meta.description!,
-              amount: encryptAmount(numericAmount, this.encryption),
-              date: new Date(),
-              type,
-              categoryId: meta.categoryId ?? null,
-              accountId: meta.accountId ?? null,
-              creditCardId: meta.creditCardId ?? null,
-              userId,
-              isFixed: true,
-              currentInstallment: meta.currentInstallment ?? null,
-              installmentCount: meta.installmentCount ?? null,
-            },
-          });
-
-          // 3. Update account balance if needed
-          if (meta.accountId) {
-            const adjustment =
-              type === 'INCOME' ? numericAmount : -numericAmount;
-            await atomicBalanceUpdate(
-              tx,
-              meta.accountId,
-              userId,
-              adjustment,
-              this.encryption,
-            );
-          }
-
-          // 4. If installment, advance the tracker
-          if (meta.installmentId) {
-            const inst = await tx.creditCardInstallment.findFirst({
-              where: { id: meta.installmentId, userId },
-            });
-            if (inst) {
-              const next = inst.currentInstallment + 1;
-              await tx.creditCardInstallment.updateMany({
-                where: { id: meta.installmentId, userId },
-                data: {
-                  currentInstallment: next,
-                  isActive: next < inst.installmentCount,
-                },
-              });
-            }
-          }
-
-          // 5. Mark notification as read (scoped to user)
-          await tx.notification.updateMany({
-            where: { id, userId },
-            data: { isRead: true },
-          });
-
-          return [txn];
-        });
-
-        return {
-          success: true,
-          transactionId: transaction.id,
-          message: `Transação "${meta.description}" lançada com sucesso!`,
-        };
-      }
-    }
-
+    const meta = this.parseActionMeta(notification.actionMeta);
     if (action === 'postpone') {
-      await this.prisma.notification.updateMany({
-        where: { id, userId },
-        data: { isRead: true },
-      });
-      return {
-        success: true,
-        postponed: true,
-        message: `"${meta.description}" adiado.`,
-      };
+      await this.prisma.notification.updateMany({ where, data: { isRead: true } });
+      return { success: true, postponed: true, message: `"${meta.description}" adiado.` };
     }
 
-    throw new BadRequestException(
-      'Ação não suportada para este tipo de notificação',
-    );
+    if (action !== 'confirm' || !['ACTION_INVOICE_DUE', 'ACTION_RECURRING', 'ACTION_INSTALLMENT'].includes(notification.type)) {
+      throw new BadRequestException('Ação não suportada para este tipo de notificação');
+    }
+
+    const source = meta.recurringTransactionId
+      ? { key: 'recurringTransactionId', id: meta.recurringTransactionId }
+      : meta.installmentId
+        ? { key: 'installmentId', id: meta.installmentId }
+        : undefined;
+    const month = notificationMonth(notification.createdAt);
+
+    return this.prisma.$transaction(async (tx) => {
+      await lockNotificationOccurrence(tx, notification.type, source?.id ?? id, source ? month.gte : undefined);
+      const previousConfirmation = await tx.notification.findFirst({
+        where: {
+          userId,
+          type: notification.type,
+          metadata: { path: ['confirmed'], equals: true },
+          ...(source
+            ? { createdAt: month, actionMeta: { path: [source.key], equals: source.id } }
+            : { id }),
+        },
+        select: { id: true },
+      });
+      if (previousConfirmation) {
+        await tx.notification.updateMany({ where, data: { isRead: true } });
+        return { success: true, alreadyConfirmed: true, message: 'Este lançamento já foi confirmado.' };
+      }
+
+      let result: { transactionId: string; message: string; invoiceId?: string };
+      if (notification.type === 'ACTION_INVOICE_DUE') {
+        const { invoiceId, accountId } = meta;
+        if (!invoiceId || !accountId) throw new BadRequestException('Dados da fatura incompletos');
+        const payment = await this.invoices.payInvoiceInTransaction(tx, invoiceId, { accountId }, userId);
+        result = {
+          invoiceId,
+          transactionId: payment.transactionId,
+          message: `Fatura paga com sucesso! R$ ${payment.amount.toFixed(2)} debitado da conta.`,
+        };
+      } else {
+        result = await this.confirmTransaction(tx, meta, userId);
+      }
+
+      const existingMetadata = notification.metadata;
+      const metadata = existingMetadata && typeof existingMetadata === 'object' && !Array.isArray(existingMetadata)
+        ? (existingMetadata as Prisma.InputJsonObject)
+        : {};
+      await tx.notification.updateMany({
+        where,
+        data: { isRead: true, metadata: { ...metadata, confirmed: true } },
+      });
+      return { success: true, ...result };
+    });
+  }
+
+  private async confirmTransaction(
+    tx: Prisma.TransactionClient,
+    meta: NotificationActionMeta,
+    userId: string,
+  ) {
+    const type = meta.transactionType ?? 'EXPENSE';
+    const amount = meta.amount;
+    if (amount === undefined || amount <= 0 || !meta.description) {
+      throw new BadRequestException('Dados do lançamento indisponíveis');
+    }
+
+    const accountId = type === 'EXPENSE' && meta.creditCardId ? null : meta.accountId;
+    if (accountId) {
+      const [account] = await tx.$queryRaw<{ balance: string }[]>`
+        SELECT balance FROM "Account"
+        WHERE id = ${accountId} AND "userId" = ${userId} AND "deletedAt" IS NULL
+        FOR UPDATE
+      `;
+      if (!account) throw new BadRequestException('Conta não encontrada');
+      if (type === 'EXPENSE' && decryptAmount(account.balance, this.encryption) < amount) {
+        throw new BadRequestException('Saldo insuficiente para esta operação');
+      }
+      await atomicBalanceUpdate(tx, accountId, userId, type === 'INCOME' ? amount : -amount, this.encryption);
+    }
+
+    const transaction = await tx.transaction.create({
+      data: {
+        description: meta.description,
+        amount: encryptAmount(amount, this.encryption),
+        date: new Date(),
+        type,
+        categoryId: meta.categoryId ?? null,
+        accountId: accountId ?? null,
+        creditCardId: meta.creditCardId ?? null,
+        userId,
+        isFixed: true,
+        currentInstallment: meta.currentInstallment ?? null,
+        installmentCount: meta.installmentCount ?? null,
+      },
+    });
+
+    if (meta.installmentId) {
+      const installment = await tx.creditCardInstallment.findFirst({
+        where: { id: meta.installmentId, userId },
+      });
+      if (installment) {
+        const next = installment.currentInstallment + 1;
+        await tx.creditCardInstallment.updateMany({
+          where: { id: installment.id, userId },
+          data: { currentInstallment: next, isActive: next < installment.installmentCount },
+        });
+      }
+    }
+
+    return {
+      transactionId: transaction.id,
+      message: `Transação "${meta.description}" lançada com sucesso!`,
+    };
   }
 }

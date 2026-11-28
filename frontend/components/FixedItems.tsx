@@ -6,6 +6,7 @@ import { Anchor, Check, Info, X } from 'lucide-react';
 import { Transaction, TransactionType } from '../types';
 import { useCurrency } from '../context/CurrencyContext';
 import { parseFlexibleCurrency } from '../utils/currency';
+import { formatCurrencyAmount, formatCurrencyInput } from '../utils/currencyInput';
 
 interface FixedItemData {
     name: string;
@@ -27,14 +28,14 @@ interface FixedItemsProps {
 export const FixedItems: React.FC<FixedItemsProps> = ({ items, onUpdateTransaction, onDeleteTransaction, transactions }) => {
     const [editingId, setEditingId] = useState<string | null>(null);
     const [editForm, setEditForm] = useState({ name: '', day: '', amount: '' });
-    const { formatCurrency } = useCurrency();
+    const { formatCurrency, locale } = useCurrency();
 
     const handleEditClick = (item: FixedItemData) => {
         setEditingId(item.lastTransactionId);
         setEditForm({
             name: item.name,
             day: item.day.toString(),
-            amount: item.amount.toString()
+            amount: formatCurrencyAmount(item.amount, locale)
         });
     };
 
@@ -131,9 +132,9 @@ export const FixedItems: React.FC<FixedItemsProps> = ({ items, onUpdateTransacti
                                                     <label className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 ml-1">Valor</label>
                                                     <input
                                                         type="text"
-                                                        inputMode="decimal"
+                                                        inputMode="numeric"
                                                         value={editForm.amount}
-                                                        onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })}
+                                                        onChange={(e) => setEditForm({ ...editForm, amount: formatCurrencyInput(e.target.value, locale) })}
                                                         className="w-full px-3 py-2 text-right font-bold text-slate-700 dark:text-white bg-white dark:bg-slate-900 border border-cyan-200 dark:border-cyan-500/20 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500"
                                                     />
                                                 </div>

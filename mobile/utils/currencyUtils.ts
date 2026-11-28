@@ -1,20 +1,23 @@
-export const formatCurrencyInput = (value: string, currencyCode: string = 'BRL') => {
-    // Remove tudo que não é dígito
-    const digits = value.replace(/\D/g, '');
+/** Formata um valor já expresso em unidades monetárias. */
+export function formatCurrencyAmount(value: number | string, locale = 'pt-BR'): string {
+    if (value === '') return '';
+    const amount = Number(value);
+    if (!Number.isFinite(amount)) return '';
 
-    if (!digits) return '';
-
-    // Converte para número (considerando os últimos 2 dígitos como centavos)
-    const amount = parseInt(digits) / 100;
-
-    const locale = currencyCode === 'BRL' ? 'pt-BR' : 'en-US';
-
-    // Formata como moeda
     return amount.toLocaleString(locale, {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
     });
-};
+}
+
+/** Cada dígito representa um centavo. Em pt-BR, 14590 vira 145,90. */
+export function formatCurrencyInput(value: string, locale = 'pt-BR'): string {
+    const digits = value.replace(/\D/g, '');
+    const amount = Number(digits) / 100;
+    // Permite apagar o último dígito de um valor com a máscara ativa.
+    if (!digits || (amount === 0 && digits.length < 3 && /[.,]/.test(value))) return '';
+    return formatCurrencyAmount(amount, locale);
+}
 
 export const parseCurrencyToNumber = (value: string) => {
     if (!value) return 0;
