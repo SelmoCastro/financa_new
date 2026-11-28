@@ -46,7 +46,16 @@ export class AppVersionController {
     let releaseNotes: string | string[] = '';
 
     try {
-      const pkgPath = path.resolve(__dirname, '..', '..', '..', 'package.json');
+      const monorepoPackage = path.resolve(
+        __dirname,
+        '..',
+        '..',
+        '..',
+        'package.json',
+      );
+      const pkgPath = fs.existsSync(monorepoPackage)
+        ? monorepoPackage
+        : path.resolve(__dirname, '..', '..', 'package.json');
       const pkg: unknown = JSON.parse(
         fs.readFileSync(pkgPath, 'utf-8'),
       ) as unknown;

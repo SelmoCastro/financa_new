@@ -1,0 +1,17 @@
+.git
+.env*
+**/.env*
+node_modules
+dist
+coverage
+*.log
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.mobileprovision
+*.apk
+*.aab
+*.bak*
+*.sql.gz

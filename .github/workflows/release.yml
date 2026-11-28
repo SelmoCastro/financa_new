@@ -1,5 +1,5 @@
 # Release — runs when a version tag (v1.2.3) is pushed
-# Builds backend, deploys to VPS, builds APK, creates GitHub Release
+# Builds the APK and waits for the CI-driven production deploy.
 
 name: Release
 
@@ -27,112 +27,9 @@ env:
   VPS_HOST: ${{ secrets.VPS_HOST }}
   VPS_USER: ${{ secrets.VPS_USER || 'root' }}
   VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || '8443' }}
-  VPS_BACKEND_PATH: ${{ secrets.VPS_BACKEND_PATH || '/opt/finanza/backend' }}
   VERSION: ${{ inputs.release_tag || github.ref_name }}
 
 jobs:
-  # ──────────────────────────────────────────────
-  # Job 1: Deploy Backend to VPS
-  # ──────────────────────────────────────────────
-  deploy-backend:
-    name: Deploy Backend
-    needs: build-apk
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - name: Checkout release ref
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.VERSION }}
-
-      - name: Setup SSH Key
-        run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -p ${{ env.VPS_SSH_PORT }} -H ${{ env.VPS_HOST }} >> ~/.ssh/known_hosts 2>/dev/null || true
-
-      - name: Prepare backend artifact
-        run: |
-          tar --exclude='backend/node_modules' \
-              --exclude='backend/dist' \
-              --exclude='backend/.env*' \
-              -czf "finanza-backend-${{ env.VERSION }}.tar.gz" backend package.json
-
-      - name: Upload backend artifact
-        run: |
-          scp -P ${{ env.VPS_SSH_PORT }} -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
-            -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -O \
-            "finanza-backend-${{ env.VERSION }}.tar.gz" \
-            "${{ env.VPS_USER }}@${{ env.VPS_HOST }}:/tmp/"
-
-      - name: Deploy backend artifact
-        run: |
-          SSH="ssh -p ${{ env.VPS_SSH_PORT }} -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${{ env.VPS_USER }}@${{ env.VPS_HOST }}"
-          $SSH 'bash -s' <<'REMOTE'
-          set -euo pipefail
-          APP="${{ env.VPS_BACKEND_PATH }}"
-          ROOT_APP="$(dirname "$APP")"
-          VERSION="${{ env.VERSION }}"
-          ARCHIVE="/tmp/finanza-backend-${VERSION}.tar.gz"
-          BACKUP_DIR="/opt/backups"
-          TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-
-          test -d "$APP"
-          test -f "$APP/.env"
-          test "$(stat -c '%a' "$APP/.env")" = 600
-          grep -q '^ENCRYPTION_KEY=' "$APP/.env"
-          mkdir -p "$BACKUP_DIR"
-
-          DB_URL=$(awk -F= '$1 == "DATABASE_URL" {sub(/^[^=]*=/, ""); print; exit}' "$APP/.env")
-          DB_URL="${DB_URL#\"}"
-          DB_URL="${DB_URL%\"}"
-          DB_URL="${DB_URL#\'}"
-          DB_URL="${DB_URL%\'}"
-          test -n "$DB_URL"
-          pg_dump "$DB_URL" | gzip > "$BACKUP_DIR/finanza_${VERSION}_${TIMESTAMP}.sql.gz"
-          test -s "$BACKUP_DIR/finanza_${VERSION}_${TIMESTAMP}.sql.gz"
-
-          CURRENT_BACKUP="/opt/backups/finanza-backend-pre-${VERSION}.tar.gz"
-          rm -f "$CURRENT_BACKUP"
-          tar --exclude='node_modules' --exclude='dist' --exclude='.env*' -czf "$CURRENT_BACKUP" -C "$(dirname "$APP")" "$(basename "$APP")"
-          ROOT_BACKUP="/opt/backups/finanza-root-pre-${VERSION}.tar.gz"
-          tar -czf "$ROOT_BACKUP" -C "$ROOT_APP" package.json version-meta.json
-
-          STAGE="$(mktemp -d /opt/finanza-release.XXXXXX)"
-          trap 'rm -rf "$STAGE" "$ARCHIVE"' EXIT
-          tar -xzf "$ARCHIVE" -C "$STAGE"
-          RELEASE="$STAGE/backend"
-          cd "$RELEASE"
-          cp "$APP/.env" "$RELEASE/.env"
-          chmod 600 "$RELEASE/.env"
-          npm ci
-          npx prisma migrate deploy
-          npm run build
-
-          rsync -a --delete --exclude='.env' "$RELEASE/" "$APP/"
-          install -m 644 "$STAGE/package.json" "$ROOT_APP/package.json"
-          install -m 644 "$RELEASE/src/version-meta.json" "$ROOT_APP/version-meta.json"
-          test -f "$APP/dist/main.js"
-          echo "Artifact ${VERSION} staged successfully"
-          REMOTE
-
-      - name: Health Check with rollback
-        run: |
-          set -euo pipefail
-          SSH="ssh -p ${{ env.VPS_SSH_PORT }} -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${{ env.VPS_USER }}@${{ env.VPS_HOST }}"
-          $SSH "pm2 delete finanza-api 2>/dev/null || true; cd '${{ env.VPS_BACKEND_PATH }}' && pm2 start dist/main.js --name finanza-api --cwd '${{ env.VPS_BACKEND_PATH }}' && pm2 save" || true
-          sleep 5
-          HTTP_CODE=$($SSH "curl -s -H 'Origin: https://finanzaai.tech' -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/v1/app/version")
-          VERSION_RESPONSE=$($SSH "curl -s -H 'Origin: https://finanzaai.tech' http://127.0.0.1:3000/v1/app/version | python3 -c 'import sys,json; print(json.load(sys.stdin)[\"data\"][\"version\"])'") || true
-          if [[ "$HTTP_CODE" != "200" || "$VERSION_RESPONSE" != "${VERSION#v}" ]]; then
-            echo "Health check failed (HTTP $HTTP_CODE, version $VERSION_RESPONSE); restoring previous backend"
-            $SSH "set -euo pipefail; APP='${{ env.VPS_BACKEND_PATH }}'; ROOT_APP=\$(dirname \"\$APP\"); BACKUP='/opt/backups/finanza-backend-pre-${{ env.VERSION }}.tar.gz'; ROOT_BACKUP='/opt/backups/finanza-root-pre-${{ env.VERSION }}.tar.gz'; STAGE=\$(mktemp -d /opt/finanza-rollback.XXXXXX); ROOT_STAGE=\$(mktemp -d /opt/finanza-root-rollback.XXXXXX); trap 'rm -rf \"\$STAGE\" \"\$ROOT_STAGE\"' EXIT; tar -xzf \"\$BACKUP\" -C \"\$STAGE\"; tar -xzf \"\$ROOT_BACKUP\" -C \"\$ROOT_STAGE\"; rsync -a --delete --exclude='.env' \"\$STAGE/backend/\" \"\$APP/\"; install -m 644 \"\$ROOT_STAGE/package.json\" \"\$ROOT_APP/package.json\"; install -m 644 \"\$ROOT_STAGE/version-meta.json\" \"\$ROOT_APP/version-meta.json\"; pm2 delete finanza-api 2>/dev/null || true; cd \"\$APP\"; pm2 start dist/main.js --name finanza-api --cwd \"\$APP\"; pm2 save"
-            exit 1
-          fi
-          echo "Backend deployed: $VERSION_RESPONSE"
-
-
   # ──────────────────────────────────────────────
   # Job 2: Build Android APK
   # ──────────────────────────────────────────────
@@ -311,13 +208,25 @@ jobs:
   verify:
     name: Verify Deployment
     runs-on: ubuntu-latest
-    needs: [deploy-backend, build-apk]
+    needs: build-apk
+    timeout-minutes: 17
     steps:
       - name: Verify API and mobile artifact contract
         run: |
           set -euo pipefail
           VER_NUM="${VERSION#v}"
-          VERSION_JSON="$(curl -fsS --retry 5 --retry-delay 2 https://api.finanzaai.tech/v1/app/version)"
+          VERSION_JSON=''
+          for attempt in $(seq 1 60); do
+            candidate="$(curl -fsS --max-time 8 https://api.finanzaai.tech/v1/app/version)" || candidate=''
+            if jq -e --arg version "$VER_NUM" \
+              '.data | .version == $version and .mobileVersion == $version and .apkAvailable' \
+              <<< "$candidate" >/dev/null; then
+              VERSION_JSON="$candidate"
+              break
+            fi
+            sleep 15
+          done
+          test -n "$VERSION_JSON" || { echo "CI-driven deploy for $VERSION did not become available"; exit 1; }
           VERSION_JSON="$VERSION_JSON" EXPECTED_VERSION="$VER_NUM" python3 - <<'PY'
           import json
           import os
