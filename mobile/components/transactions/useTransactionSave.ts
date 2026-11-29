@@ -178,6 +178,7 @@ export function useTransactionSave({
         } catch (error: any) {
             const errorCode = error?.code;
             const status = error?.response?.status;
+            if (errorCode === 'ERR_CANCELED') return;
             const isNetworkLikeError = !transactionToEdit && type !== 'TRANSFER' && (
                 !status ||
                 errorCode === 'ERR_NETWORK' ||

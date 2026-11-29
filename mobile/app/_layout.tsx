@@ -1,6 +1,6 @@
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { useFonts } from 'expo-font';
-import { SplashScreen, Stack, useSegments, router } from 'expo-router';
+import { SplashScreen, Stack } from 'expo-router';
 import * as ExpoRouter from 'expo-router';
 import { Component, useEffect, PropsWithChildren, useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, DeviceEventEmitter, LogBox, StyleSheet, Text, TouchableOpacity, View, useColorScheme } from 'react-native';
@@ -17,6 +17,7 @@ import { initLocalDb } from '../services/localDb';
 import { applyThemePreference, getThemePreference } from '../services/themePreference';
 import { authenticateBiometric, getBiometricLockEnabled } from '../services/biometricLock';
 import { initSslPinning } from '../services/sslPinning';
+import { currentSessionEpoch, isCurrentSession } from '../services/sessionEpoch';
 import '../global.css';
 
 // Suppress expo-file-system deprecation warnings (SDK 54+ legacy API, used internally by expo)
@@ -120,17 +121,23 @@ export default function RootLayout() {
 
 function RootLayoutNav() {
   const colorScheme = useColorScheme();
-  const segments = useSegments();
   const { token, isLoading, logout } = useAuth();
   const { t } = useLanguage();
-  const [biometricEnabled, setBiometricEnabled] = useState(false);
-  const [biometricLocked, setBiometricLocked] = useState(false);
+  const authenticated = Boolean(token);
+  const epoch = currentSessionEpoch();
+  const [preference, setPreference] = useState<{ epoch: number; enabled: boolean } | null>(null);
+  const [needsUnlock, setNeedsUnlock] = useState(true);
   const [biometricUnlocking, setBiometricUnlocking] = useState(false);
   const unlockInFlightRef = useRef(false);
+  const lockRevision = useRef(0);
+  const pendingUnlock = useRef<{ epoch: number; revision: number } | null>(null);
+  const preferenceReady = preference?.epoch === epoch;
+  const locked = authenticated && (!preferenceReady || (preference.enabled && needsUnlock));
 
   const requestBiometricUnlock = useCallback(async () => {
-    if (!token || !biometricEnabled || unlockInFlightRef.current) return;
+    if (!authenticated || !preferenceReady || !preference.enabled || unlockInFlightRef.current) return;
 
+    const revision = lockRevision.current;
     unlockInFlightRef.current = true;
     setBiometricUnlocking(true);
     try {
@@ -139,116 +146,87 @@ function RootLayoutNav() {
         cancelLabel: t('settings.cancel'),
       });
 
-      if (result.success) {
-        setBiometricLocked(false);
+      if (result.success && revision === lockRevision.current && isCurrentSession(epoch)) {
+        // The Android device-credential dialog can pause the host activity.
+        if (AppState.currentState === 'active') setNeedsUnlock(false);
+        else pendingUnlock.current = { epoch, revision };
       }
     } finally {
       unlockInFlightRef.current = false;
       setBiometricUnlocking(false);
     }
-  }, [biometricEnabled, t, token]);
+  }, [authenticated, epoch, preferenceReady, preference, t]);
 
   useEffect(() => {
+    if (!authenticated) return;
     let mounted = true;
-
-    getBiometricLockEnabled()
-      .then((enabled) => {
-        if (!mounted) return;
-        setBiometricEnabled(enabled);
-        if (!token || !enabled) {
-          setBiometricLocked(false);
-          return;
-        }
-
-        setBiometricLocked(true);
-        requestBiometricUnlock();
-      })
-      .catch(() => {
-        if (!mounted) return;
-        setBiometricEnabled(false);
-        setBiometricLocked(false);
-      });
-
+    const setEnabled = (enabled: boolean) => {
+      if (!mounted || !isCurrentSession(epoch)) return;
+      lockRevision.current += 1;
+      setNeedsUnlock(true);
+      setPreference({ epoch, enabled });
+    };
+    let preferenceChanged = false;
+    getBiometricLockEnabled().then((enabled) => {
+      if (!preferenceChanged) setEnabled(enabled);
+    }).catch(() => {
+      // A failed preference read keeps the protected screens unmounted.
+    });
+    const subscription = DeviceEventEmitter.addListener('security:biometric-preference-changed', (enabled: boolean) => {
+      preferenceChanged = true;
+      setEnabled(enabled);
+    });
     return () => {
       mounted = false;
+      subscription.remove();
     };
-  }, [requestBiometricUnlock, token]);
+  }, [authenticated, epoch]);
 
   useEffect(() => {
-    const biometricPreferenceSubscription = DeviceEventEmitter.addListener(
-      'security:biometric-preference-changed',
-      (enabled: boolean) => {
-        setBiometricEnabled(Boolean(enabled));
+    if (locked && preferenceReady && AppState.currentState === 'active') {
+      requestBiometricUnlock().catch(() => {});
+    }
+  }, [locked, preferenceReady, requestBiometricUnlock]);
 
-        if (!token || !enabled) {
-          setBiometricLocked(false);
-          return;
+  useEffect(() => {
+    if (!authenticated) return;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'background') {
+        if (!unlockInFlightRef.current) lockRevision.current += 1;
+        setNeedsUnlock(true);
+      } else if (state === 'inactive') {
+        setNeedsUnlock(true);
+      } else if (state === 'active') {
+        const success = pendingUnlock.current;
+        pendingUnlock.current = null;
+        if (success?.epoch === epoch && success.revision === lockRevision.current && isCurrentSession(epoch)) {
+          setNeedsUnlock(false);
+        } else if (needsUnlock) {
+          requestBiometricUnlock().catch(() => {});
         }
-
-        setBiometricLocked(true);
-        requestBiometricUnlock();
-      }
-    );
-
-    return () => biometricPreferenceSubscription.remove();
-  }, [requestBiometricUnlock, token]);
-
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
-      if (!token || !biometricEnabled) return;
-
-      if (nextState === 'background' || nextState === 'inactive') {
-        setBiometricLocked(true);
-        return;
-      }
-
-      if (nextState === 'active') {
-        setBiometricLocked(true);
-        requestBiometricUnlock();
       }
     });
-
     return () => subscription.remove();
-  }, [biometricEnabled, requestBiometricUnlock, token]);
-
-  useEffect(() => {
-    if (isLoading) return;
-
-    // Root (index) has empty segments `[]` or no defined first segment
-    const isIndex = !segments[0];
-    const isSignup = segments[0] === 'signup';
-    const isPublicRoute = isIndex || isSignup;
-
-    if (__DEV__) console.log(`[Router Protection] Token: ${!!token} | isPublic: ${isPublicRoute} | Path: ${segments.join('/')}`);
-
-    if (!token && !isPublicRoute) {
-      if (__DEV__) console.log('[Router Protection] Deslogado em área protegida. Redirecionando para login...');
-      // Small timeout to avoid Expo Router race conditions during re-renders or background recovery
-      setTimeout(() => {
-        router.replace('/');
-      }, 0);
-    } else if (token && isPublicRoute) {
-      if (__DEV__) console.log('[Router Protection] Logado em área pública. Redirecionando para dashboard...');
-      setTimeout(() => {
-        router.replace('/(tabs)');
-      }, 0);
-    }
-  }, [token, isLoading, segments]);
-
-  if (isLoading) {
-    return null;
-  }
+  }, [authenticated, epoch, needsUnlock, requestBiometricUnlock]);
 
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <UpdateDialog />
-      <ConsentModal />
+      {!isLoading && !locked && <UpdateDialog />}
+      {!isLoading && !locked && <ConsentModal />}
       <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="index" />
-        <Stack.Screen name="signup" />
-        <Stack.Screen name="(tabs)" />
+        <Stack.Protected guard={!isLoading && !authenticated}>
+          <Stack.Screen name="index" />
+          <Stack.Screen name="signup" />
+        </Stack.Protected>
+        <Stack.Protected guard={!isLoading && authenticated && !locked}>
+          <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="modal" />
+        </Stack.Protected>
+        <Stack.Protected guard={isLoading || locked}>
+          <Stack.Screen name="session-lock" />
+        </Stack.Protected>
       </Stack>
-      {token && biometricEnabled && biometricLocked && (
+      {locked && (
         <View style={lockStyles.overlay}>
           <View style={lockStyles.card}>
             <Text style={lockStyles.icon}>🔒</Text>

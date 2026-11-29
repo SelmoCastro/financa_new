@@ -134,7 +134,7 @@ export default function GoalsScreen() {
         } catch (error: any) {
             const status = error?.response?.status;
             const code = error?.code;
-            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
+            if (error?.code === 'ERR_CANCELED') return;            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
             if (isNetworkError) {
                 try {
                     const optimistic = editingGoal
@@ -192,7 +192,7 @@ export default function GoalsScreen() {
                         } catch (error: any) {
                             const status = error?.response?.status;
                             const code = error?.code;
-                            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
+                            if (error?.code === 'ERR_CANCELED') return;                            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
                             if (isNetworkError) {
                                 try {
                                     await offlineGoalQueue.queueGoalDelete(goal);
@@ -246,7 +246,7 @@ export default function GoalsScreen() {
         } catch (error: any) {
             const status = error?.response?.status;
             const code = error?.code;
-            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
+            if (error?.code === 'ERR_CANCELED') return;            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
             if (isNetworkError) {
                 try {
                     const optimistic = await offlineGoalQueue.queueGoalDeposit(selectedGoal, rawAmount);

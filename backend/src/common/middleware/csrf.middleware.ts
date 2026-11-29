@@ -4,6 +4,7 @@
 import { Injectable, NestMiddleware, ForbiddenException } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import * as crypto from 'crypto';
+import { ExtractJwt } from 'passport-jwt';
 
 type RequestWithCookies = Omit<Request, 'cookies'> & {
   cookies?: Record<string, string | undefined>;
@@ -42,6 +43,14 @@ export class CsrfMiddleware implements NestMiddleware {
     '/payments/webhook', // Mercado Pago notifications — no CSRF, server-to-server
   ];
 
+  private readonly sessionIssuers = new Set([
+    '/auth/login',
+    '/auth/register',
+    '/auth/refresh',
+    '/reseller-portal/auth/login',
+    '/reseller-portal/auth/refresh',
+  ]);
+
   private readonly safeMethods = ['GET', 'HEAD', 'OPTIONS'];
 
   use(req: RequestWithCookies, res: Response, next: NextFunction) {
@@ -61,16 +70,45 @@ export class CsrfMiddleware implements NestMiddleware {
     }
 
     // Verificar se a rota exige CSRF
-    const url = req.originalUrl || req.url;
-    // Normalizar: remover prefixo /api seexistir (Vercel strip)
-    const normalizedUrl = url.replace(/^\/api/, '');
+    const pathname = (req.originalUrl || req.url)
+      .split('?', 1)[0]
+      .toLowerCase()
+      .replace(/^\/api(?=\/)/, '')
+      .replace(/^\/v1(?=\/)/, '')
+      .replace(/\/$/, '');
+
+    const isLogout =
+      pathname === '/auth/logout' ||
+      pathname === '/reseller-portal/auth/logout';
+    // Browser session endpoints accept JSON only from explicitly trusted origins.
+    if (
+      req.method === 'POST' &&
+      (this.sessionIssuers.has(pathname) || isLogout)
+    ) {
+      const origin = req.get('origin');
+      const trusted = new Set([
+        process.env.FRONTEND_URL || 'https://finanzaai.tech',
+        'https://finanzaai.tech',
+        'https://www.finanzaai.tech',
+        ...(!isProduction
+          ? ['http://localhost:5173', 'http://localhost:3000']
+          : []),
+      ]);
+      if (
+        origin
+          ? !trusted.has(origin)
+          : req.get('sec-fetch-site') === 'cross-site'
+      ) {
+        throw new ForbiddenException('Untrusted session request');
+      }
+      if (req.is('application/json')) return next();
+      if (!isLogout) throw new ForbiddenException('Untrusted session request');
+      // Older logout clients may still authenticate the request with double-submit CSRF.
+    }
+
     const requiresCsrf =
       !this.safeMethods.includes(req.method) &&
-      !this.excludedPatterns.some((pattern) => {
-        // Match exato: /auth/login deve bater mas /transactions/auth/login nao
-        const regex = new RegExp(`(^|/)${pattern.replace(/^\//, '')}($|[/?])`);
-        return regex.test(normalizedUrl);
-      });
+      !this.excludedPatterns.includes(pathname);
 
     if (!requiresCsrf) {
       return next();
@@ -80,8 +118,10 @@ export class CsrfMiddleware implements NestMiddleware {
     // residual cookies set by login response don't matter.
     // This also fixes CSRF 403 on multipart/form-data uploads where
     // okhttp auto-sends the access_token cookie alongside Bearer header.
-    const hasBearerToken = !!req.headers?.authorization?.startsWith('Bearer ');
-    if (hasBearerToken) {
+    const hasBearerToken = Boolean(
+      ExtractJwt.fromAuthHeaderAsBearerToken()(req),
+    );
+    if (hasBearerToken && !isLogout) {
       return next();
     }
 

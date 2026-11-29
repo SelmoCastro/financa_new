@@ -3,7 +3,7 @@
  */
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+import { AuditLog, Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 
 export type AuditAction =
@@ -50,6 +50,50 @@ export interface AuditLogInput {
   severity?: AuditSeverity;
 }
 
+type AuditIntegrityFields = Omit<AuditLog, 'actorId' | 'hash'>;
+
+function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const record = item as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((key) => [key, record[key]]),
+    );
+  });
+}
+
+function eventHash(entry: AuditIntegrityFields): string {
+  const fields =
+    entry.hashVersion === 1
+      ? [
+          entry.id,
+          entry.action,
+          entry.actorIdAtWrite || '',
+          entry.targetId || '',
+          entry.previousHash || '',
+          entry.createdAt.toISOString(),
+        ].join('|')
+      : stableJson({
+          id: entry.id,
+          action: entry.action,
+          actorIdAtWrite: entry.actorIdAtWrite,
+          targetType: entry.targetType,
+          targetId: entry.targetId,
+          previousState: entry.previousState,
+          newState: entry.newState,
+          details: entry.details,
+          ip: entry.ip,
+          userAgent: entry.userAgent,
+          severity: entry.severity,
+          previousHash: entry.previousHash,
+          hashVersion: entry.hashVersion,
+          createdAt: entry.createdAt,
+        });
+  return createHash('sha256').update(fields).digest('hex');
+}
+
 @Injectable()
 export class AuditService {
   private readonly logger = new Logger(AuditService.name);
@@ -59,56 +103,46 @@ export class AuditService {
   /**
    * Log an audit event with hash chain integrity.
    * Each entry links to the previous entry via previousHash,
-   * creating a tamper-evident chain. Deleting or modifying any
-   * entry breaks the chain and can be detected via verifyChain().
+   * creating a tamper-evident chain for retained entries.
    */
   async log(input: AuditLogInput): Promise<void> {
     try {
-      // Get the last audit log entry for hash chain
-      const lastEntry = await this.prisma.auditLog.findFirst({
-        orderBy: { createdAt: 'desc' },
-        select: { hash: true },
-      });
-
-      const previousHash = lastEntry?.hash || null;
-
-      // Generate a deterministic ID for hash computation
-      const id = randomUUID();
-
-      // Compute hash: SHA256(id + action + actorId + targetId + previousHash + timestamp)
-      const timestamp = new Date();
-      const hashInput = [
-        id,
-        input.action,
-        input.actorId || '',
-        input.targetId || '',
-        previousHash || '',
-        timestamp.toISOString(),
-      ].join('|');
-
-      const hash = createHash('sha256').update(hashInput).digest('hex');
-
-      await this.prisma.auditLog.create({
-        data: {
-          id,
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(19770621)`;
+        const last = await tx.auditLog.findFirst({
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { hash: true, createdAt: true },
+        });
+        const entry: AuditIntegrityFields = {
+          id: randomUUID(),
           action: input.action,
-          actorId: input.actorId || null,
-          targetType: input.targetType || null,
-          targetId: input.targetId || null,
-          previousState: input.previousState
-            ? (input.previousState as Prisma.InputJsonValue)
-            : undefined,
-          newState: input.newState
-            ? (input.newState as Prisma.InputJsonValue)
-            : undefined,
-          details: (input.details ?? {}) as Prisma.InputJsonValue,
-          ip: input.ip || null,
-          userAgent: input.userAgent || null,
-          severity: input.severity || 'info',
-          previousHash,
-          hash,
-          createdAt: timestamp,
-        },
+          actorIdAtWrite: input.actorId ?? null,
+          targetType: input.targetType ?? null,
+          targetId: input.targetId ?? null,
+          previousState: (input.previousState as Prisma.JsonValue) ?? null,
+          newState: (input.newState as Prisma.JsonValue) ?? null,
+          details: (input.details ?? {}) as Prisma.JsonValue,
+          ip: input.ip ?? null,
+          userAgent: input.userAgent ?? null,
+          severity: input.severity ?? 'info',
+          previousHash: last?.hash ?? null,
+          hashVersion: 2,
+          createdAt: new Date(
+            Math.max(Date.now(), (last?.createdAt.getTime() ?? 0) + 1),
+          ),
+        };
+        await tx.auditLog.create({
+          data: {
+            ...entry,
+            actorId: input.actorId ?? null,
+            previousState:
+              (entry.previousState as Prisma.InputJsonValue) ?? Prisma.DbNull,
+            newState:
+              (entry.newState as Prisma.InputJsonValue) ?? Prisma.DbNull,
+            details: entry.details as Prisma.InputJsonValue,
+            hash: eventHash(entry),
+          },
+        });
       });
     } catch (error) {
       // Audit logging must NEVER block the main operation.
@@ -125,58 +159,45 @@ export class AuditService {
    * If the chain is broken, brokenAt contains the ID of the first invalid entry.
    */
   async verifyChain(
-    limit = 1000,
+    batchSize = 1000,
   ): Promise<{ valid: boolean; brokenAt: string | null; checked: number }> {
-    const entries = await this.prisma.auditLog.findMany({
-      orderBy: { createdAt: 'asc' },
-      take: limit,
-      select: {
-        id: true,
-        action: true,
-        actorId: true,
-        targetId: true,
-        previousHash: true,
-        hash: true,
-        createdAt: true,
+    return this.prisma.$transaction(
+      async (tx) => {
+        let previousHash: string | null = null;
+        let cursor: string | undefined;
+        let checked = 0;
+        let brokenAt: string | null = null;
+        for (;;) {
+          const entries: AuditLog[] = await tx.auditLog.findMany({
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            take: batchSize,
+            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+          });
+          for (const { actorId, hash, ...entry } of entries) {
+            checked++;
+            if (entry.hashVersion === 1 && !entry.actorIdAtWrite)
+              entry.actorIdAtWrite = actorId;
+            if (
+              entry.previousHash !== previousHash ||
+              eventHash(entry) !== hash ||
+              (entry.hashVersion === 2 &&
+                actorId !== null &&
+                actorId !== entry.actorIdAtWrite)
+            ) {
+              brokenAt ??= entry.id;
+            }
+            previousHash = hash;
+          }
+          if (entries.length < batchSize) break;
+          cursor = entries[entries.length - 1].id;
+        }
+        return { valid: brokenAt === null, brokenAt, checked };
       },
-    });
-
-    let previousHash: string | null = null;
-
-    for (const entry of entries) {
-      // Verify chain linkage
-      if (entry.previousHash !== previousHash) {
-        return {
-          valid: false,
-          brokenAt: entry.id,
-          checked: entries.indexOf(entry) + 1,
-        };
-      }
-
-      // Verify hash integrity
-      const hashInput = [
-        entry.id,
-        entry.action,
-        entry.actorId || '',
-        entry.targetId || '',
-        entry.previousHash || '',
-        entry.createdAt.toISOString(),
-      ].join('|');
-
-      const expectedHash = createHash('sha256').update(hashInput).digest('hex');
-
-      if (entry.hash !== expectedHash) {
-        return {
-          valid: false,
-          brokenAt: entry.id,
-          checked: entries.indexOf(entry) + 1,
-        };
-      }
-
-      previousHash = entry.hash;
-    }
-
-    return { valid: true, brokenAt: null, checked: entries.length };
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        timeout: 30000,
+      },
+    );
   }
 
   /**

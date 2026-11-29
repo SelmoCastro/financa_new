@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiService } from '../ai/ai.service';
+import { SubscriptionService } from '../subscription/subscription.service';
 import { AuditService } from '../audit/audit.service';
 import { EncryptionService } from '../common/services/encryption.service';
 import {
@@ -46,6 +47,7 @@ export class TransactionsImportService {
     private aiService: AiService,
     private auditService: AuditService,
     private encryption: EncryptionService,
+    private subscriptions: SubscriptionService,
   ) {}
 
   async validateImport(
@@ -173,7 +175,10 @@ export class TransactionsImportService {
     // Camada IA: classifica categorias e limpa nomes
     let aiClassifications: Record<string, AiSuggestion> = {};
 
-    if (descriptionsToClassify.size > 0) {
+    if (
+      descriptionsToClassify.size > 0 &&
+      (await this.subscriptions.reserveAiRequest(userId, 'import/validate'))
+    ) {
       const descriptionsArray = Array.from(descriptionsToClassify);
       aiClassifications = await this.aiService.classifyTransactions(
         descriptionsArray,

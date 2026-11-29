@@ -2,7 +2,9 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import * as SecureStore from 'expo-secure-store';
 import { safeLog } from '../services/safeLog';
 import { DeviceEventEmitter, AppState, AppStateStatus } from 'react-native';
-import { router } from 'expo-router';
+import axios from 'axios';
+import { API_URL } from '../services/appConfig';
+import { changeSession, currentSessionEpoch, isCurrentSession } from '../services/sessionEpoch';
 import api from '../services/api';
 import { clearCurrentUserApiCache } from '../services/cache';
 import { warmOfflineCache } from '../services/offlineWarmup';
@@ -39,14 +41,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [user, setUser] = useState<UserProfile | null>(null);
     const appStateRef = useRef(AppState.currentState);
     const warmupDoneRef = useRef(false);
-    const syncInFlightRef = useRef(false);
+    const syncInFlightRef = useRef<number | null>(null);
     const { isOnline } = useNetworkStatus();
 
     const fetchProfile = useCallback(async () => {
+        const epoch = currentSessionEpoch();
         try {
-            const response = await api.get('/auth/me');
+            const response = await api.get('/auth/me', { sessionEpoch: epoch });
             const userData = response.data?.user || response.data;
-            if (userData) {
+            if (userData && isCurrentSession(epoch)) {
                 setUser({
                     id: userData.id,
                     name: userData.name || '',
@@ -67,8 +70,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         async function initialize() {
             try {
-                const storedToken = await SecureStore.getItemAsync('token');
-                if (!storedToken) {
+                const [storedToken, storedRefresh, storedUser] = await Promise.all([
+                    SecureStore.getItemAsync('token'),
+                    SecureStore.getItemAsync('refreshToken'),
+                    SecureStore.getItemAsync('userId'),
+                ]);
+                if (!storedToken || !storedRefresh || !storedUser) {
                     if (mounted) setIsLoading(false);
                     return;
                 }
@@ -96,17 +103,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const authSubscription = DeviceEventEmitter.addListener('auth:unauthorized', () => {
             if (isLoggingOut) return;
             isLoggingOut = true;
-            if (__DEV__) console.log('[AuthContext] Session expired. Logging out...');
             setToken(null);
             setUser(null);
-            router.replace('/');
-
-            clearCurrentUserApiCache().catch(() => {});
-            SecureStore.deleteItemAsync('token').catch(() => {});
-            SecureStore.deleteItemAsync('refreshToken').catch(() => {});
-            SecureStore.deleteItemAsync('userId').catch(() => {});
-
-            setTimeout(() => { isLoggingOut = false; }, 1000);
+            changeSession(async () => {
+                const userId = await SecureStore.getItemAsync('userId');
+                await Promise.all(['token', 'refreshToken', 'userId'].map(key => SecureStore.deleteItemAsync(key)));
+                await clearCurrentUserApiCache(userId);
+            }).catch((error) => safeLog('[AuthContext] Falha ao limpar sessão expirada', error))
+              .finally(() => { isLoggingOut = false; });
         });
 
         // Keep AuthContext in sync when the API interceptor refreshes tokens
@@ -138,8 +142,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             await fetchProfile();
 
             // Re-tenta sincronizar filas offline ao voltar pro primeiro plano
-            if (isOnline && !syncInFlightRef.current) {
-                syncInFlightRef.current = true;
+            const epoch = currentSessionEpoch();
+            if (isOnline && isCurrentSession(epoch) && syncInFlightRef.current !== epoch) {
+                syncInFlightRef.current = epoch;
                 Promise.all([
                     offlineTransactionQueue.syncPendingTransactionQueue(),
                     offlineRecurringQueue.syncPendingRecurringQueue(),
@@ -148,7 +153,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 ]).catch((error) => {
                     if (__DEV__) console.warn('[AuthContext] Erro ao sincronizar filas offline (foreground):', error);
                 }).finally(() => {
-                    syncInFlightRef.current = false;
+                    if (syncInFlightRef.current === epoch) syncInFlightRef.current = null;
                 });
             }
         };
@@ -159,11 +164,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const login = React.useCallback(async (newToken: string, newRefreshToken: string, newUserId: string) => {
         if (__DEV__) console.log('[AuthContext] Logging in...');
-        await SecureStore.setItemAsync('token', newToken);
-        await SecureStore.setItemAsync('refreshToken', newRefreshToken);
-        await SecureStore.setItemAsync('userId', newUserId);
+        setUser(null);
+        warmupDoneRef.current = false;
+        const transition = changeSession(async () => {
+            // Publish the access token last. A partial write must not restore a mixed session.
+            await SecureStore.deleteItemAsync('token');
+            await SecureStore.setItemAsync('refreshToken', newRefreshToken);
+            await SecureStore.setItemAsync('userId', newUserId);
+            await SecureStore.setItemAsync('token', newToken);
+        });
+        const epoch = currentSessionEpoch();
+        await transition;
+        if (!isCurrentSession(epoch)) return;
         setToken(newToken);
         setTimeout(() => {
+            if (!isCurrentSession(epoch)) return;
             fetchProfile();
             if (!warmupDoneRef.current) {
                 warmupDoneRef.current = true;
@@ -173,9 +188,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, [fetchProfile]);
 
     useEffect(() => {
-        if (!token || !isOnline || syncInFlightRef.current) return;
+        const epoch = currentSessionEpoch();
+        if (!token || !isOnline || !isCurrentSession(epoch) || syncInFlightRef.current === epoch) return;
 
-        syncInFlightRef.current = true;
+        syncInFlightRef.current = epoch;
         Promise.all([
             offlineTransactionQueue.syncPendingTransactionQueue(),
             offlineRecurringQueue.syncPendingRecurringQueue(),
@@ -186,23 +202,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 if (__DEV__) console.warn('[AuthContext] Erro ao sincronizar filas offline:', error);
             })
             .finally(() => {
-                syncInFlightRef.current = false;
+                if (syncInFlightRef.current === epoch) syncInFlightRef.current = null;
             });
     }, [token, isOnline]);
 
     const logout = React.useCallback(async () => {
-        if (__DEV__) console.log('[AuthContext] Logging out...');
         setToken(null);
         setUser(null);
-        router.replace('/');
-
-        await clearCurrentUserApiCache().catch(() => {});
-        SecureStore.deleteItemAsync('token').catch(() => {});
-        SecureStore.deleteItemAsync('refreshToken').catch(() => {});
-        SecureStore.deleteItemAsync('userId').catch(() => {});
-
-        api.post('/auth/logout').catch((e) => {
-            console.warn('[AuthContext] Backend logout error (expected):', e?.message);
+        await changeSession(async () => {
+            const [accessToken, refreshToken, userId] = await Promise.all([
+                SecureStore.getItemAsync('token'),
+                SecureStore.getItemAsync('refreshToken'),
+                SecureStore.getItemAsync('userId'),
+            ]);
+            await Promise.all(['token', 'refreshToken', 'userId'].map(key => SecureStore.deleteItemAsync(key)));
+            await clearCurrentUserApiCache(userId).catch(() => {});
+            if (accessToken && refreshToken) {
+                axios.post(API_URL + '/auth/logout', { refreshToken }, {
+                    headers: { 'x-platform': 'mobile', Authorization: 'Bearer ' + accessToken },
+                    timeout: 10000,
+                }).catch((error) => safeLog('[AuthContext] Logout remoto falhou', error));
+            }
         });
     }, []);
 

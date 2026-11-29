@@ -11,6 +11,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { ResellersService } from '../resellers/resellers.service';
 import * as bcrypt from 'bcrypt';
+import { createHash, randomUUID } from 'node:crypto';
 import { Reseller } from '@prisma/client';
 
 @Injectable()
@@ -44,7 +45,11 @@ export class ResellerAuthService {
   }
 
   // Gera access + refresh token e guarda apenas o hash do refresh no banco para reduzir impacto de vazamento.
-  private async generateTokens(reseller: Reseller) {
+  private async generateTokens(
+    reseller: Reseller,
+    expectedDigest?: string,
+    sessionId: string = randomUUID(),
+  ) {
     const payload = {
       sub: reseller.id,
       email: reseller.email,
@@ -58,19 +63,26 @@ export class ResellerAuthService {
         sub: reseller.id,
         email: reseller.email,
         actorType: 'reseller_refresh',
+        sid: sessionId,
       },
-      { expiresIn: '30d' },
+      { expiresIn: '30d', jwtid: randomUUID() },
     );
 
-    const hashedRefreshToken = await bcrypt.hash(refreshToken, 12);
-    await this.prisma.reseller.update({
-      where: { id: reseller.id },
+    const hashedRefreshToken =
+      sessionId + ':' + this.digestRefreshToken(refreshToken);
+    const updated = await this.prisma.reseller.updateMany({
+      where: {
+        id: reseller.id,
+        status: 'active',
+        hashedRefreshToken: expectedDigest,
+      },
       data: {
         hashedRefreshToken,
         lastLoginAt: new Date(),
       },
     });
 
+    if (updated.count !== 1) throw new UnauthorizedException('Sessão inválida');
     return { accessToken, refreshToken };
   }
 
@@ -157,7 +169,7 @@ export class ResellerAuthService {
   }
 
   async refreshTokens(refreshToken: string) {
-    let payload: { sub?: string; actorType?: string };
+    let payload: { sub?: string; actorType?: string; sid?: string };
 
     try {
       payload = this.jwtService.verify(refreshToken);
@@ -165,7 +177,11 @@ export class ResellerAuthService {
       throw new UnauthorizedException('Refresh token inválido');
     }
 
-    if (!payload.sub || payload.actorType !== 'reseller_refresh') {
+    if (
+      !payload.sub ||
+      !payload.sid ||
+      payload.actorType !== 'reseller_refresh'
+    ) {
       throw new UnauthorizedException('Refresh token inválido');
     }
 
@@ -177,17 +193,8 @@ export class ResellerAuthService {
       throw new UnauthorizedException('Sessão inválida');
     }
 
-    const refreshMatches = await bcrypt.compare(
-      refreshToken,
-      reseller.hashedRefreshToken,
-    );
-
-    if (!refreshMatches) {
-      // Se o refresh não bater com o hash salvo, invalida a sessão persistida e força novo login.
-      await this.prisma.reseller.update({
-        where: { id: reseller.id },
-        data: { hashedRefreshToken: null },
-      });
+    const digest = payload.sid + ':' + this.digestRefreshToken(refreshToken);
+    if (reseller.hashedRefreshToken !== digest) {
       throw new UnauthorizedException('Sessão inválida');
     }
 
@@ -197,7 +204,7 @@ export class ResellerAuthService {
       );
     }
 
-    const tokens = await this.generateTokens(reseller);
+    const tokens = await this.generateTokens(reseller, digest, payload.sid);
 
     return {
       access_token: tokens.accessToken,
@@ -205,20 +212,41 @@ export class ResellerAuthService {
     };
   }
 
-  async logout(resellerId: string) {
-    await this.prisma.reseller.update({
-      where: { id: resellerId },
+  private digestRefreshToken(token: string) {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  async logoutByRefreshToken(token: string) {
+    const result = { message: 'Desconectado com sucesso' };
+    let payload: { sub?: string; actorType?: string; sid?: string };
+    try {
+      payload = this.jwtService.verify(token);
+    } catch {
+      return result;
+    }
+    if (
+      !payload.sub ||
+      !payload.sid ||
+      payload.actorType !== 'reseller_refresh'
+    )
+      return result;
+
+    const revoked = await this.prisma.reseller.updateMany({
+      where: {
+        id: payload.sub,
+        hashedRefreshToken: { startsWith: payload.sid + ':' },
+      },
       data: { hashedRefreshToken: null },
     });
-
-    void this.auditService.log({
-      action: 'reseller.logout',
-      targetType: 'Reseller',
-      targetId: resellerId,
-      severity: 'info',
-    });
-
-    return { message: 'Desconectado com sucesso' };
+    if (revoked.count > 0) {
+      void this.auditService.log({
+        action: 'reseller.logout',
+        targetType: 'Reseller',
+        targetId: payload.sub,
+        severity: 'info',
+      });
+    }
+    return result;
   }
 
   async getProfile(resellerId: string) {

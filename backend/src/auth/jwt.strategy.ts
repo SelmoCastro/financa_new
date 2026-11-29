@@ -31,8 +31,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
-        (req: JwtCookieRequest | undefined) => JwtStrategy.extractJWT(req),
         ExtractJwt.fromAuthHeaderAsBearerToken(),
+        (req: JwtCookieRequest | undefined) => JwtStrategy.extractJWT(req),
       ]),
       ignoreExpiration: false,
       secretOrKey: secret,
@@ -62,7 +62,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     // Verify user still exists (prevents deleted-user token usage)
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true },
+      select: { id: true, isEmailVerified: true },
     });
     if (!user) {
       throw new UnauthorizedException('User no longer exists');
@@ -111,7 +111,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     return {
       userId: payload.sub,
       email: payload.email,
-      isEmailVerified: payload.isEmailVerified,
+      isEmailVerified: user.isEmailVerified,
       isAdmin: payload.isAdmin,
     };
   }

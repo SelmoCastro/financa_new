@@ -11,6 +11,7 @@ import { ReportsModule } from '../reports/reports.module';
 import { AiModule } from '../ai/ai.module';
 import { OcrModule } from '../common/services/ocr.module';
 import { SocialModule } from '../social/social.module';
+import { SubscriptionModule } from '../subscription/subscription.module';
 import { AuditModule } from '../audit/audit.module';
 
 @Module({
@@ -21,6 +22,7 @@ import { AuditModule } from '../audit/audit.module';
     OcrModule,
     SocialModule,
     AuditModule,
+    SubscriptionModule,
   ],
   controllers: [TransactionsController],
   providers: [

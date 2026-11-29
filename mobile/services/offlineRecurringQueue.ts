@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { DeviceEventEmitter } from 'react-native';
 import api from './api';
+import { assertCurrentSession, captureOfflineSession, isCurrentSession } from './sessionEpoch';
 import { getEncryptedJson, setEncryptedJson } from './secureLocalData';
 import {
   deleteLocalEntity,
@@ -82,14 +83,14 @@ function makeLocalId() {
   return `recurring-local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-async function getQueueKey() {
-  const userId = await SecureStore.getItemAsync('userId');
+async function getQueueKey(owner?: string) {
+  const userId = owner ?? await SecureStore.getItemAsync('userId');
   return `${QUEUE_PREFIX}:${userId || 'guest'}`;
 }
 
-async function readQueue(): Promise<QueueState> {
+async function readQueue(owner?: string): Promise<QueueState> {
   try {
-    const parsed = await getEncryptedJson<unknown[]>(await getQueueKey());
+    const parsed = await getEncryptedJson<unknown[]>(await getQueueKey(owner));
     if (!parsed) return [];
     return Array.isArray(parsed) ? (parsed as QueueState) : [];
   } catch {
@@ -97,13 +98,14 @@ async function readQueue(): Promise<QueueState> {
   }
 }
 
-async function writeQueue(queue: QueueState) {
-  await setEncryptedJson(await getQueueKey(), queue as unknown[]);
+async function writeQueue(queue: QueueState, owner: string) {
+  await setEncryptedJson(await getQueueKey(owner), queue as unknown[]);
 }
 
 async function queueRecurringCreate(payload: RecurringCreatePayload) {
+  const { userId, sessionEpoch } = await captureOfflineSession();
   const localId = makeLocalId();
-  const queue = await readQueue();
+  const queue = await readQueue(userId);
   
   const item: PendingRecurringItem = {
     id: localId,
@@ -113,11 +115,11 @@ async function queueRecurringCreate(payload: RecurringCreatePayload) {
   };
   
   queue.unshift(item);
-  await writeQueue(queue);
+  await writeQueue(queue, userId);
 
   const optimistic = toOptimisticRecurring(localId, payload);
-  await upsertLocalEntity({ id: localId, entityType: 'recurring', data: optimistic, pendingSync: true });
-  await enqueueOfflineMutation({
+  await upsertLocalEntity({ userId, id: localId, entityType: 'recurring', data: optimistic, pendingSync: true });
+  await enqueueOfflineMutation({ userId,
     id: localId,
     entityType: 'recurring',
     operation: 'create',
@@ -127,12 +129,14 @@ async function queueRecurringCreate(payload: RecurringCreatePayload) {
     localEntityId: localId,
   });
   
+  assertCurrentSession(sessionEpoch);
   return { localId, item, optimistic };
 }
 
 async function queueRecurringUpdate(recurringId: string, payload: RecurringUpdatePayload, existing?: Partial<OptimisticRecurring>) {
+  const { userId, sessionEpoch } = await captureOfflineSession();
   const localId = makeLocalId();
-  const queue = await readQueue();
+  const queue = await readQueue(userId);
   
   const item: PendingRecurringItem = {
     id: localId,
@@ -143,11 +147,11 @@ async function queueRecurringUpdate(recurringId: string, payload: RecurringUpdat
   };
   
   queue.unshift(item);
-  await writeQueue(queue);
+  await writeQueue(queue, userId);
 
   const optimistic = toOptimisticRecurring(localId, payload, { ...existing, id: recurringId });
-  await upsertLocalEntity({ id: localId, entityType: 'recurring', serverId: recurringId, data: optimistic, pendingSync: true });
-  await enqueueOfflineMutation({
+  await upsertLocalEntity({ userId, id: localId, entityType: 'recurring', serverId: recurringId, data: optimistic, pendingSync: true });
+  await enqueueOfflineMutation({ userId,
     id: localId,
     entityType: 'recurring',
     operation: 'update',
@@ -157,12 +161,14 @@ async function queueRecurringUpdate(recurringId: string, payload: RecurringUpdat
     localEntityId: localId,
   });
   
+  assertCurrentSession(sessionEpoch);
   return { localId, item, optimistic };
 }
 
 async function queueRecurringDelete(recurringId: string, existing?: Partial<OptimisticRecurring>) {
+  const { userId, sessionEpoch } = await captureOfflineSession();
   const localId = makeLocalId();
-  const queue = await readQueue();
+  const queue = await readQueue(userId);
   
   const item: PendingRecurringItem = {
     id: localId,
@@ -173,15 +179,15 @@ async function queueRecurringDelete(recurringId: string, existing?: Partial<Opti
   };
   
   queue.unshift(item);
-  await writeQueue(queue);
+  await writeQueue(queue, userId);
 
   const optimistic = existing?.description
     ? { ...existing, id: recurringId, pendingSync: true, offlineLocalId: localId } as OptimisticRecurring
     : null;
   if (optimistic) {
-    await upsertLocalEntity({ id: localId, entityType: 'recurring', serverId: recurringId, data: optimistic, pendingSync: true, deletedLocally: true });
+    await upsertLocalEntity({ userId, id: localId, entityType: 'recurring', serverId: recurringId, data: optimistic, pendingSync: true, deletedLocally: true });
   }
-  await enqueueOfflineMutation({
+  await enqueueOfflineMutation({ userId,
     id: localId,
     entityType: 'recurring',
     operation: 'delete',
@@ -190,6 +196,7 @@ async function queueRecurringDelete(recurringId: string, existing?: Partial<Opti
     localEntityId: optimistic ? localId : undefined,
   });
   
+  assertCurrentSession(sessionEpoch);
   return { localId, item };
 }
 
@@ -213,7 +220,8 @@ async function getDeletedRecurringIds() {
 }
 
 async function syncPendingRecurringQueue() {
-  const queue = await readQueue();
+  const { userId, sessionEpoch } = await captureOfflineSession();
+  const queue = await readQueue(userId);
   if (queue.length === 0) {
     return { synced: 0, remaining: 0 };
   }
@@ -222,21 +230,23 @@ async function syncPendingRecurringQueue() {
   let remaining = [...queue];
 
   for (const item of queue) {
+    if (!isCurrentSession(sessionEpoch)) break;
     try {
       if (item.kind === 'create' && item.payload) {
-        await api.post('/recurring-transactions', item.payload);
+        await api.post('/recurring-transactions', item.payload, { sessionEpoch, offlineQueueAcknowledgment: true });
       } else if (item.kind === 'update' && item.recurringId && item.payload) {
-        await api.patch(`/recurring-transactions/${item.recurringId}`, item.payload);
+        await api.patch(`/recurring-transactions/${item.recurringId}`, item.payload, { sessionEpoch, offlineQueueAcknowledgment: true });
       } else if (item.kind === 'delete' && item.recurringId) {
-        await api.delete(`/recurring-transactions/${item.recurringId}`);
+        await api.delete(`/recurring-transactions/${item.recurringId}`, { sessionEpoch, offlineQueueAcknowledgment: true });
       }
       
       synced += 1;
       remaining = remaining.filter((pending) => pending.id !== item.id);
-      await writeQueue(remaining);
-      await deleteQueueItem(item.id).catch(() => {});
-      await deleteLocalEntity(item.id).catch(() => {});
+      await writeQueue(remaining, userId);
+      await deleteQueueItem(item.id, userId).catch(() => {});
+      await deleteLocalEntity(item.id, userId).catch(() => {});
     } catch (error: any) {
+      if (!isCurrentSession(sessionEpoch)) break;
       const status = error?.response?.status;
       const code = error?.code;
 
@@ -250,7 +260,7 @@ async function syncPendingRecurringQueue() {
     }
   }
 
-  if (synced > 0) DeviceEventEmitter.emit(syncEvent);
+  if (synced > 0 && isCurrentSession(sessionEpoch)) DeviceEventEmitter.emit(syncEvent);
   return { synced, remaining: remaining.length };
 }
 
