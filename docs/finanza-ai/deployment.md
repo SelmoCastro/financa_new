@@ -14,6 +14,8 @@ O script faz backup do PostgreSQL antes das migrações, substitui os containers
 
 O fluxo de release por tag prepara, assina e publica o APK. O workflow confere se a API em produção anuncia a versão e o arquivo corretos. O deploy web e API pode ocorrer independentemente de um novo APK.
 
+O workflow **Version Bump** usa um GitHub App privado, instalado apenas no repositório FinanzaAI, para abrir o PR de release. Configure a variável `RELEASE_APP_CLIENT_ID` e o segredo `RELEASE_APP_PRIVATE_KEY` no GitHub Actions. O App precisa de escrita em pull requests. O token padrão do workflow publica a branch, e o evento de abertura do PR inicia o CI exigido pela `master`.
+
 ## Segredos
 
 Configure as credenciais SSH, a conta E2E e a assinatura Android nos segredos do GitHub. As credenciais da aplicação ficam na VPS. Consulte os workflows e o guia da VPS para os nomes e a configuração de cada valor.
