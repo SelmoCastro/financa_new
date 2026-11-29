@@ -1,6 +1,6 @@
 {
-  "version": "1.13.1",
-  "mobileVersion": "1.13.1",
+  "version": "1.13.2",
+  "mobileVersion": "1.13.2",
   "minRequiredVersion": "1.7.0",
-  "releaseNotes": "### Infraestrutura\n- Automatiza o CI dos PRs de release e a sincronização dos lockfiles.\n- A verificação da VPS aguarda a publicação do APK completo, sem intervenção manual."
+  "releaseNotes": "### Infraestrutura\n- O GitHub App do FinanzaAI abre os PRs de release e inicia o CI obrigatório da master automaticamente."
 }

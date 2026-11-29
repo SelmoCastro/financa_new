@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.13.2] (2026-11-29)
+
+### Infraestrutura
+- O GitHub App do FinanzaAI abre os PRs de release e inicia o CI obrigatório da master automaticamente.
+
 ## [1.13.1] (2026-11-29)
 
 ### Infraestrutura
