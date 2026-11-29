@@ -1,5 +1,6 @@
 import { DeviceEventEmitter } from 'react-native';
 import api from './api';
+import { assertCurrentSession, captureOfflineSession, isCurrentSession } from './sessionEpoch';
 import {
   OfflineQueueRow,
   deleteLocalEntity,
@@ -49,17 +50,18 @@ function toOptimisticBudget(localId: string, payload: BudgetPayload, existing?: 
 }
 
 async function queueBudgetCreate(payload: BudgetPayload) {
+  const { userId, sessionEpoch } = await captureOfflineSession();
   const localId = makeLocalId();
   const optimistic = toOptimisticBudget(localId, payload);
 
-  await upsertLocalEntity({
+  await upsertLocalEntity({ userId,
     id: localId,
     entityType: ENTITY_TYPE,
     data: optimistic,
     pendingSync: true,
   });
 
-  await enqueueOfflineMutation({
+  await enqueueOfflineMutation({ userId,
     id: localId,
     entityType: ENTITY_TYPE,
     operation: 'create',
@@ -69,14 +71,16 @@ async function queueBudgetCreate(payload: BudgetPayload) {
     localEntityId: localId,
   });
 
+  assertCurrentSession(sessionEpoch);
   return optimistic;
 }
 
 async function queueBudgetUpdate(budget: Budget, payload: BudgetPayload) {
+  const { userId, sessionEpoch } = await captureOfflineSession();
   const localId = makeLocalId();
   const optimistic = toOptimisticBudget(localId, payload, budget);
 
-  await upsertLocalEntity({
+  await upsertLocalEntity({ userId,
     id: localId,
     entityType: ENTITY_TYPE,
     serverId: budget.id,
@@ -84,7 +88,7 @@ async function queueBudgetUpdate(budget: Budget, payload: BudgetPayload) {
     pendingSync: true,
   });
 
-  await enqueueOfflineMutation({
+  await enqueueOfflineMutation({ userId,
     id: localId,
     entityType: ENTITY_TYPE,
     operation: 'update',
@@ -94,14 +98,16 @@ async function queueBudgetUpdate(budget: Budget, payload: BudgetPayload) {
     localEntityId: localId,
   });
 
+  assertCurrentSession(sessionEpoch);
   return optimistic;
 }
 
 async function queueBudgetDelete(budget: Budget) {
+  const { userId, sessionEpoch } = await captureOfflineSession();
   const localId = makeLocalId();
   const optimistic: OfflineBudget = { ...budget, pendingSync: true, offlineLocalId: localId };
 
-  await upsertLocalEntity({
+  await upsertLocalEntity({ userId,
     id: localId,
     entityType: ENTITY_TYPE,
     serverId: budget.id,
@@ -110,7 +116,7 @@ async function queueBudgetDelete(budget: Budget) {
     deletedLocally: true,
   });
 
-  await enqueueOfflineMutation({
+  await enqueueOfflineMutation({ userId,
     id: localId,
     entityType: ENTITY_TYPE,
     operation: 'delete',
@@ -119,6 +125,7 @@ async function queueBudgetDelete(budget: Budget) {
     localEntityId: localId,
   });
 
+  assertCurrentSession(sessionEpoch);
   return localId;
 }
 
@@ -142,9 +149,10 @@ async function getPendingBudgetCount() {
 }
 
 async function syncPendingBudgetQueue() {
+  const { userId, sessionEpoch } = await captureOfflineSession();
     let queue: OfflineQueueRow[] = [];
     try {
-        queue = await listPendingQueue([ENTITY_TYPE]);
+        queue = await listPendingQueue([ENTITY_TYPE], userId);
     } catch {
         if (__DEV__) console.warn('[offlineBudgetQueue] Erro ao ler fila pendente, ignorando');
         return { synced: 0, remaining: 0 };
@@ -152,23 +160,25 @@ async function syncPendingBudgetQueue() {
     let synced = 0;
 
   for (const item of queue) {
+    if (!isCurrentSession(sessionEpoch)) break;
     try {
       const payload = item.payload_json ? JSON.parse(item.payload_json) : undefined;
 
       if (item.method === 'POST') {
-        await api.post(item.endpoint, payload);
+        await api.post(item.endpoint, payload, { sessionEpoch, offlineQueueAcknowledgment: true });
       } else if (item.method === 'PATCH') {
-        await api.patch(item.endpoint, payload);
+        await api.patch(item.endpoint, payload, { sessionEpoch, offlineQueueAcknowledgment: true });
       } else if (item.method === 'DELETE') {
-        await api.delete(item.endpoint);
+        await api.delete(item.endpoint, { sessionEpoch, offlineQueueAcknowledgment: true });
       }
 
-      await deleteQueueItem(item.id);
-      if (item.local_entity_id) await deleteLocalEntity(item.local_entity_id);
+      await deleteQueueItem(item.id, userId);
+      if (item.local_entity_id) await deleteLocalEntity(item.local_entity_id, userId);
       synced += 1;
     } catch (error: any) {
+      if (!isCurrentSession(sessionEpoch)) break;
       const message = error?.message || 'Erro ao sincronizar orçamento';
-      await markQueueFailed(item.id, message);
+      await markQueueFailed(item.id, message, userId);
 
       const status = error?.response?.status;
       const code = error?.code;
@@ -177,7 +187,7 @@ async function syncPendingBudgetQueue() {
     }
   }
 
-  if (synced > 0) DeviceEventEmitter.emit(syncEvent);
+  if (synced > 0 && isCurrentSession(sessionEpoch)) DeviceEventEmitter.emit(syncEvent);
   return { synced, remaining: Math.max(queue.length - synced, 0) };
 }
 

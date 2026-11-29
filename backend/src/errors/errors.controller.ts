@@ -21,10 +21,6 @@ export class ErrorsController {
     @Body() dto: CreateErrorReportDto,
     @Request() req: { user?: { userId?: string } },
   ) {
-    // If user is authenticated, override userId from JWT token (not from client body)
-    if (req.user?.userId) {
-      dto.userId = req.user.userId;
-    }
-    return this.errorsService.createReport(dto);
+    return this.errorsService.createReport(dto, req.user?.userId);
   }
 }

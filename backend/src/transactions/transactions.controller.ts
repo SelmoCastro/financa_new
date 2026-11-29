@@ -38,6 +38,7 @@ import { OcrService } from '../common/services/ocr.service';
 import { ReportsService } from '../reports/reports.service';
 import { memoryStorage } from 'multer';
 import { RequireVerifiedEmail } from '../auth/require-verified-email.decorator';
+import { ReserveAiRequest } from '../subscription/ai-request.guard';
 import { RequestWithUser } from '../common/types/request-with-user';
 
 @Controller({
@@ -97,6 +98,7 @@ export class TransactionsController {
   }
 
   @Post('import/receipt')
+  @ReserveAiRequest('import/receipt')
   @RequireVerifiedEmail()
   @UseInterceptors(
     FileInterceptor('file', {

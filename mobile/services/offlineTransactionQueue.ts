@@ -2,6 +2,7 @@ import { DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import api from './api';
+import { assertCurrentSession, captureOfflineSession, isCurrentSession } from './sessionEpoch';
 import { buildScopedCacheKey, getCachedJson, setCachedJson } from './cache';
 import { deleteLocalEntity, deleteQueueItem, enqueueOfflineMutation, upsertLocalEntity } from './localDb';
 import { getEncryptedJson, setEncryptedJson } from './secureLocalData';
@@ -59,8 +60,8 @@ function makeLocalId() {
   return `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-async function getQueueKey() {
-  const userId = await SecureStore.getItemAsync('userId');
+async function getQueueKey(owner?: string) {
+  const userId = owner ?? await SecureStore.getItemAsync('userId');
   return `${QUEUE_PREFIX}:${userId || 'guest'}`;
 }
 
@@ -111,9 +112,9 @@ function normalizeQueueItem(item: any): PendingQueueItem | null {
   return null;
 }
 
-async function readQueue(): Promise<QueueState> {
+async function readQueue(owner?: string): Promise<QueueState> {
   try {
-    const parsed = await getEncryptedJson<unknown[]>(await getQueueKey());
+    const parsed = await getEncryptedJson<unknown[]>(await getQueueKey(owner));
     if (!parsed) return [];
     return Array.isArray(parsed) ? parsed.map(normalizeQueueItem).filter((item): item is PendingQueueItem => Boolean(item)) : [];
   } catch {
@@ -121,21 +122,21 @@ async function readQueue(): Promise<QueueState> {
   }
 }
 
-async function writeQueue(queue: QueueState) {
-  await setEncryptedJson(await getQueueKey(), queue as unknown[]);
+async function writeQueue(queue: QueueState, owner: string) {
+  await setEncryptedJson(await getQueueKey(owner), queue as unknown[]);
 }
 
-async function getTransactionsCacheKey() {
-  return buildScopedCacheKey('get', '/transactions');
+async function getTransactionsCacheKey(owner: string) {
+  return buildScopedCacheKey('get', '/transactions', undefined, owner);
 }
 
-async function readTransactionsCache(): Promise<Transaction[]> {
-  const cacheKey = await getTransactionsCacheKey();
+async function readTransactionsCache(owner: string): Promise<Transaction[]> {
+  const cacheKey = await getTransactionsCacheKey(owner);
   return (await getCachedJson<Transaction[]>(cacheKey)) ?? [];
 }
 
-async function writeTransactionsCache(transactions: Transaction[]) {
-  const cacheKey = await getTransactionsCacheKey();
+async function writeTransactionsCache(transactions: Transaction[], owner: string) {
+  const cacheKey = await getTransactionsCacheKey(owner);
   await setCachedJson(cacheKey, transactions);
 }
 
@@ -246,9 +247,9 @@ function buildQueueItem(payload: OfflineTransactionPayload, localId: string, cre
   };
 }
 
-async function persistPendingMutationInLocalDb(item: PendingQueueItem, optimisticTransactions: Transaction[]) {
+async function persistPendingMutationInLocalDb(item: PendingQueueItem, optimisticTransactions: Transaction[], userId: string) {
   try {
-    await enqueueOfflineMutation({
+    await enqueueOfflineMutation({ userId,
       id: item.id,
       entityType: 'transaction',
       operation: item.kind === 'transfer' ? 'transfer' : 'create',
@@ -260,7 +261,7 @@ async function persistPendingMutationInLocalDb(item: PendingQueueItem, optimisti
 
     await Promise.all(
       optimisticTransactions.map((transaction) =>
-        upsertLocalEntity({
+        upsertLocalEntity({ userId,
           id: transaction.id,
           entityType: 'transaction',
           data: transaction,
@@ -275,10 +276,10 @@ async function persistPendingMutationInLocalDb(item: PendingQueueItem, optimisti
   }
 }
 
-async function removePendingMutationFromLocalDb(item: PendingQueueItem) {
+async function removePendingMutationFromLocalDb(item: PendingQueueItem, userId: string) {
   try {
-    await deleteQueueItem(item.id);
-    await Promise.all(item.localTransactionIds.map((localId) => deleteLocalEntity(localId)));
+    await deleteQueueItem(item.id, userId);
+    await Promise.all(item.localTransactionIds.map((localId) => deleteLocalEntity(localId, userId)));
   } catch (error) {
     if (__DEV__) {
       console.warn('[offlineTransactionQueue] Falha ao limpar pendência do SQLite local:', error);
@@ -286,41 +287,43 @@ async function removePendingMutationFromLocalDb(item: PendingQueueItem) {
   }
 }
 
-async function replaceLocalTransactions(localId: string, nextTransactions: Transaction[]) {
-  const current = await readTransactionsCache();
+async function replaceLocalTransactions(localId: string, nextTransactions: Transaction[], owner: string) {
+  const current = await readTransactionsCache(owner);
   const filtered = current.filter((item) => item.offlineLocalId !== localId && item.id !== localId && item.offlineTransferGroupId !== localId);
   const next = [...nextTransactions, ...filtered];
-  await writeTransactionsCache(next);
+  await writeTransactionsCache(next, owner);
   return next;
 }
 
-async function removeLocalTransactions(localId: string) {
-  const current = await readTransactionsCache();
+async function removeLocalTransactions(localId: string, owner: string) {
+  const current = await readTransactionsCache(owner);
   const next = current.filter((item) => item.offlineLocalId !== localId && item.id !== localId && item.offlineTransferGroupId !== localId);
-  await writeTransactionsCache(next);
+  await writeTransactionsCache(next, owner);
   return next;
 }
 
 async function queueOfflineMutation(payload: OfflineTransactionPayload) {
+  const { userId, sessionEpoch } = await captureOfflineSession();
   const localId = makeLocalId();
   const optimisticTransactions = buildOptimisticTransactions(payload, localId);
-  const queue = await readQueue();
+  const queue = await readQueue(userId);
   const queueItem = buildQueueItem(payload, localId);
   queue.unshift(queueItem);
 
   // A fila é a fonte de verdade do offline. Se a atualização do cache falhar,
   // ainda assim preservamos o item enfileirado para sincronizar depois.
-  await writeQueue(queue);
-  await persistPendingMutationInLocalDb(queueItem, optimisticTransactions);
+  await writeQueue(queue, userId);
+  await persistPendingMutationInLocalDb(queueItem, optimisticTransactions, userId);
 
   try {
-    await replaceLocalTransactions(localId, optimisticTransactions);
+    await replaceLocalTransactions(localId, optimisticTransactions, userId);
   } catch (error) {
     if (__DEV__) {
       console.warn('[offlineTransactionQueue] Falha ao atualizar cache local após enfileirar:', error);
     }
   }
 
+  assertCurrentSession(sessionEpoch);
   return optimisticTransactions;
 }
 
@@ -343,12 +346,14 @@ async function getPendingOptimisticTransactions() {
 }
 
 async function getPendingOfflineMutationSnapshot(localId: string) {
-  const queue = await readQueue();
+  const { userId, sessionEpoch } = await captureOfflineSession();
+  const queue = await readQueue(userId);
   const item = queue.find((entry) => entry.id === localId);
   if (!item) return null;
 
   if (item.kind === 'create') {
-    const cached = await readTransactionsCache();
+    assertCurrentSession(sessionEpoch);
+  const cached = await readTransactionsCache(userId);
     return cached.find((transaction) => transaction.offlineLocalId === localId) ?? buildOptimisticCreateTransaction(item.payload, localId);
   }
 
@@ -381,7 +386,8 @@ async function getPendingOfflineMutationSnapshot(localId: string) {
 }
 
 async function updatePendingOfflineMutation(localId: string, payload: OfflineTransactionPayload) {
-  const queue = await readQueue();
+  const { userId, sessionEpoch } = await captureOfflineSession();
+  const queue = await readQueue(userId);
   const index = queue.findIndex((entry) => entry.id === localId);
   if (index === -1) {
     throw new Error('Lançamento offline não encontrado para atualização');
@@ -391,44 +397,48 @@ async function updatePendingOfflineMutation(localId: string, payload: OfflineTra
   const current = queue[index];
   const queueItem = buildQueueItem(payload, localId, current.createdAt);
   queue[index] = queueItem;
-  await writeQueue(queue);
-  await persistPendingMutationInLocalDb(queueItem, optimisticTransactions);
+  await writeQueue(queue, userId);
+  await persistPendingMutationInLocalDb(queueItem, optimisticTransactions, userId);
 
   try {
-    await replaceLocalTransactions(localId, optimisticTransactions);
+    await replaceLocalTransactions(localId, optimisticTransactions, userId);
   } catch (error) {
     if (__DEV__) {
       console.warn('[offlineTransactionQueue] Falha ao atualizar cache local após editar pendência:', error);
     }
   }
 
+  assertCurrentSession(sessionEpoch);
   return optimisticTransactions;
 }
 
 async function removePendingOfflineMutation(localId: string) {
-  const queue = await readQueue();
+  const { userId, sessionEpoch } = await captureOfflineSession();
+  const queue = await readQueue(userId);
   const removedItem = queue.find((entry) => entry.id === localId);
   const next = queue.filter((entry) => entry.id !== localId);
   if (next.length === queue.length) {
     return false;
   }
 
-  await writeQueue(next);
-  if (removedItem) await removePendingMutationFromLocalDb(removedItem);
+  await writeQueue(next, userId);
+  if (removedItem) await removePendingMutationFromLocalDb(removedItem, userId);
 
   try {
-    await removeLocalTransactions(localId);
+    await removeLocalTransactions(localId, userId);
   } catch (error) {
     if (__DEV__) {
       console.warn('[offlineTransactionQueue] Falha ao limpar cache local ao remover pendência:', error);
     }
   }
 
+  assertCurrentSession(sessionEpoch);
   return true;
 }
 
 async function syncPendingTransactionQueue() {
-  const queue = await readQueue();
+  const { userId, sessionEpoch } = await captureOfflineSession();
+  const queue = await readQueue(userId);
   if (queue.length === 0) {
     return { synced: 0, remaining: 0, errors: [] };
   }
@@ -438,23 +448,25 @@ async function syncPendingTransactionQueue() {
   const errors: { itemId: string; description: string; error: string; status?: number }[] = [];
 
   for (const item of queue) {
+    if (!isCurrentSession(sessionEpoch)) break;
     try {
-      const postResponse = await api.post(item.endpoint, item.payload);
+      const postResponse = await api.post(item.endpoint, item.payload, { sessionEpoch, offlineQueueAcknowledgment: true });
       synced += 1;
       remaining = remaining.filter((pending) => pending.id !== item.id);
-      await writeQueue(remaining);
+      await writeQueue(remaining, userId);
 
       // Substitui o item otimista pelo real no cache local, sem depender de um GET posterior
       if (item.kind === 'create' && postResponse?.data?.id) {
         const realTransaction: Transaction = postResponse.data;
-        await replaceLocalTransactions(item.id, [realTransaction]);
+        await replaceLocalTransactions(item.id, [realTransaction], userId);
       } else {
         // Fallback: remove do cache (transferências ou resposta inesperada)
-        await removeLocalTransactions(item.id);
+        await removeLocalTransactions(item.id, userId);
       }
 
-      await removePendingMutationFromLocalDb(item);
+      await removePendingMutationFromLocalDb(item, userId);
     } catch (error: any) {
+      if (!isCurrentSession(sessionEpoch)) break;
       const status = error?.response?.status;
       const code = error?.code;
       const responseData = error?.response?.data;
@@ -473,13 +485,13 @@ async function syncPendingTransactionQueue() {
       // HTTP error (4xx/5xx): capture message, remove item from queue, continue with next
       errors.push({ itemId: item.id, description: item.payload.description, error: errorMessage, status });
       remaining = remaining.filter((pending) => pending.id !== item.id);
-      await writeQueue(remaining);
-      await removeLocalTransactions(item.id);
-      await removePendingMutationFromLocalDb(item);
+      await writeQueue(remaining, userId);
+      await removeLocalTransactions(item.id, userId);
+      await removePendingMutationFromLocalDb(item, userId);
     }
   }
 
-  if (synced > 0) {
+  if (synced > 0 && isCurrentSession(sessionEpoch)) {
     // O SYNC_EVENT dispara fetchTransactions() nos listeners, que busca dados frescos
     // Não fazemos api.get() aqui para evitar race condition com cache offline
     DeviceEventEmitter.emit(SYNC_EVENT);

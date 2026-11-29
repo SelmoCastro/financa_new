@@ -28,47 +28,40 @@ function serializeParams(params?: Record<string, unknown>) {
   return JSON.stringify(normalized);
 }
 
-export async function buildScopedCacheKey(method: string, url?: string, params?: Record<string, unknown>) {
-  const scope = await getScopeKey();
+export async function buildScopedCacheKey(method: string, url?: string, params?: Record<string, unknown>, userId?: string) {
+  const scope = userId ? normalizePart(userId) : await getScopeKey();
   const cleanMethod = normalizePart((method || 'get').toLowerCase());
   const cleanUrl = normalizePart(url || 'unknown');
   const query = serializeParams(params);
   return `${CACHE_PREFIX}:${scope}:${cleanMethod}:${cleanUrl}:${query}`;
 }
 
-async function getIndexKey() {
-  const scope = await getScopeKey();
-  return `${CACHE_INDEX_PREFIX}:${scope}`;
+function cacheIndexForKey(key: string) {
+  return CACHE_INDEX_PREFIX + ':' + key.split(':')[2];
 }
 
-async function readIndex(): Promise<string[]> {
+async function readIndex(indexKey: string): Promise<string[]> {
   try {
-    const parsed = await getEncryptedJson<unknown[]>(await getIndexKey());
+    const parsed = await getEncryptedJson<unknown[]>(indexKey);
     return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
   } catch {
     return [];
   }
 }
 
-async function writeIndex(keys: string[]) {
-  const unique = Array.from(new Set(keys));
-  await setEncryptedJson(await getIndexKey(), unique);
-}
-
 async function trackKey(cacheKey: string) {
-  const keys = await readIndex();
+  const indexKey = cacheIndexForKey(cacheKey);
+  const keys = await readIndex(indexKey);
   if (!keys.includes(cacheKey)) {
-    keys.push(cacheKey);
-    await writeIndex(keys);
+    await setEncryptedJson(indexKey, [...keys, cacheKey]);
   }
 }
 
 async function untrackKey(cacheKey: string) {
-  const keys = await readIndex();
+  const indexKey = cacheIndexForKey(cacheKey);
+  const keys = await readIndex(indexKey);
   const filtered = keys.filter((item) => item !== cacheKey);
-  if (filtered.length !== keys.length) {
-    await writeIndex(filtered);
-  }
+  if (filtered.length !== keys.length) await setEncryptedJson(indexKey, filtered);
 }
 
 export async function setCachedJson<T>(cacheKey: string, value: T, ttlMs?: number) {
@@ -102,8 +95,11 @@ export async function removeCachedJson(cacheKey: string) {
   await untrackKey(cacheKey);
 }
 
-export async function clearCurrentUserApiCache() {
-  const keys = await readIndex();
+export async function clearCurrentUserApiCache(userId: string | null) {
+  if (!userId) return;
+  const scope = normalizePart(userId);
+  const indexKey = CACHE_INDEX_PREFIX + ':' + scope;
+  const keys = (await readIndex(indexKey)).filter((key) => key.startsWith(CACHE_PREFIX + ':' + scope + ':'));
   await Promise.all(keys.map((key) => AsyncStorage.removeItem(key)));
-  await AsyncStorage.removeItem(await getIndexKey());
+  await AsyncStorage.removeItem(indexKey);
 }

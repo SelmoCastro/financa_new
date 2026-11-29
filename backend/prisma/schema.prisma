@@ -332,20 +332,22 @@ model ErrorReport {
 }
 
 model AuditLog {
-  id            String  @id @default(uuid())
-  action        String // e.g. "auth.login", "transaction.create", "account.delete"
-  actorId       String? // userId who performed the action (null for system actions)
-  targetType    String? // e.g. "Transaction", "Account", "User"
-  targetId      String? // ID of the affected entity
-  previousState Json? // state before mutation (for UPDATE/DELETE)
-  newState      Json? // state after mutation (for CREATE/UPDATE)
-  details       Json    @default("{}") // arbitrary metadata (IP, user-agent, diff, etc.)
-  ip            String? // requester IP address
-  userAgent     String? // requester User-Agent
-  severity      String  @default("info") // info | warn | critical
-  // Hash chain: SHA256(id + action + actorId + targetId + previousHash + createdAt)
-  previousHash  String? // hash of the previous AuditLog entry
-  hash          String // SHA-256 of this entry — computed on insert, immutable
+  id             String  @id @default(uuid())
+  action         String // e.g. "auth.login", "transaction.create", "account.delete"
+  actorId        String? // userId who performed the action (null for system actions)
+  targetType     String? // e.g. "Transaction", "Account", "User"
+  targetId       String? // ID of the affected entity
+  previousState  Json? // state before mutation (for UPDATE/DELETE)
+  newState       Json? // state after mutation (for CREATE/UPDATE)
+  details        Json    @default("{}") // arbitrary metadata (IP, user-agent, diff, etc.)
+  ip             String? // requester IP address
+  userAgent      String? // requester User-Agent
+  severity       String  @default("info") // info | warn | critical
+  // Version 2 hashes immutable event data. actorId remains a nullable relation for queries.
+  actorIdAtWrite String?
+  hashVersion    Int     @default(1)
+  previousHash   String? // hash of the previous AuditLog entry
+  hash           String // SHA-256 of this entry — computed on insert, immutable
 
   createdAt DateTime @default(now())
 

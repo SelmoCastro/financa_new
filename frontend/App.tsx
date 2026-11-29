@@ -123,8 +123,12 @@ const AppContent: React.FC = () => {
   };
 
   const handleLogout = async () => {
-    try { await api.post('/auth/logout'); } catch (e) { console.warn('Backend logout falhou', e); }
-    navigate('/login');
+    try {
+      await api.post('/auth/logout', {});
+      navigate('/login');
+    } catch {
+      addToast('Não foi possível encerrar a sessão. Tente novamente.', 'error');
+    }
   };
 
   const handleResendVerification = async () => {

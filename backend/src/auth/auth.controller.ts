@@ -37,6 +37,7 @@ import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { AdminGuard } from '../common/guards/admin.guard';
 import { RefreshTokenService } from './refresh-token.service';
+import { OptionalJwtAuthGuard } from './optional-jwt-auth.guard';
 import { RequestWithUser } from '../common/types/request-with-user';
 
 type RequestWithRefreshCookie = ExpressRequest & {
@@ -103,13 +104,18 @@ export class AuthController {
         `[AUTH] REGISTER OK - isEmailVerified: ${responseData.user?.isEmailVerified}`,
       );
     }
-    this.setCookies(res, responseData.access_token, responseData.refreshToken);
     // V1: Use x-platform header for reliable mobile detection.
     // Web: refreshToken stays in HttpOnly cookie only (never in body).
     // Mobile: refreshToken in body because SecureStore can't access cookies.
     const isMobile =
       req.headers['x-platform'] === 'mobile' ||
       req.headers['x-platform'] === 'react-native';
+    if (!isMobile)
+      this.setCookies(
+        res,
+        responseData.access_token,
+        responseData.refreshToken,
+      );
     return {
       message: responseData.message,
       userId: responseData.userId,
@@ -147,7 +153,6 @@ export class AuthController {
         `[AUTH] LOGIN OK - isEmailVerified: ${responseData.user?.isEmailVerified}`,
       );
     }
-    this.setCookies(res, responseData.access_token, responseData.refreshToken);
 
     // V1: Use x-platform header for reliable mobile detection.
     // Web: refreshToken stays in HttpOnly cookie only (never in body).
@@ -155,6 +160,12 @@ export class AuthController {
     const isMobile =
       req.headers['x-platform'] === 'mobile' ||
       req.headers['x-platform'] === 'react-native';
+    if (!isMobile)
+      this.setCookies(
+        res,
+        responseData.access_token,
+        responseData.refreshToken,
+      );
     return {
       access_token: responseData.access_token,
       ...(isMobile && { refreshToken: responseData.refreshToken }),
@@ -169,12 +180,12 @@ export class AuthController {
     @Req() request: RequestWithRefreshCookie,
     @Res({ passthrough: true }) res: Response,
   ) {
-    let refreshToken = request.cookies?.refresh_token;
-
-    // Se mobile estiver enviando no body em vez de cookie
-    if (!refreshToken && body.refreshToken) {
-      refreshToken = body.refreshToken;
-    }
+    const isMobile = ['mobile', 'react-native'].includes(
+      String(request.headers['x-platform']),
+    );
+    const refreshToken = isMobile
+      ? body?.refreshToken || request.cookies?.refresh_token
+      : request.cookies?.refresh_token || body?.refreshToken;
 
     if (!refreshToken) {
       throw new UnauthorizedException('Refresh Token ausente');
@@ -184,10 +195,7 @@ export class AuthController {
     try {
       const result = await this.refreshTokenService.rotateByToken(refreshToken);
       // Generate new access token
-      const user = await this.prisma.user.findUnique({
-        where: { id: result.userId },
-      });
-      if (!user) throw new UnauthorizedException('User not found');
+      const user = await this.authService.getFullProfile(result.userId);
       const payload: Record<string, unknown> = {
         sub: result.userId,
         email: user.email,
@@ -209,11 +217,7 @@ export class AuthController {
       }
 
       const accessToken = this.jwtService.sign(payload, { expiresIn: '15m' });
-      this.setCookies(res, accessToken, result.token);
-
-      const isMobile =
-        request.headers['x-platform'] === 'mobile' ||
-        request.headers['x-platform'] === 'react-native';
+      if (!isMobile) this.setCookies(res, accessToken, result.token);
       return {
         access_token: accessToken,
         ...(isMobile && { refreshToken: result.token }),
@@ -245,44 +249,31 @@ export class AuthController {
           'Session expired or compromised. Please login again.',
         );
       }
-      // REFRESH_TOKEN_INVALID → fall through to legacy JWT path
+      if (message === 'REFRESH_TOKEN_INVALID') {
+        throw new UnauthorizedException('Refresh Token inválido');
+      }
+      throw error;
     }
-
-    // Legacy JWT flow: extract userId from JWT payload
-    let userId: string;
-    try {
-      const decoded = this.authService.decodeJwt(refreshToken);
-      userId = decoded.sub;
-    } catch {
-      throw new UnauthorizedException('Refresh Token inválido');
-    }
-
-    if (!userId) {
-      throw new UnauthorizedException('Refresh Token inválido: userId ausente');
-    }
-
-    const responseData = await this.authService.refreshTokens(
-      userId,
-      refreshToken,
-    );
-    this.setCookies(res, responseData.access_token, responseData.refreshToken);
-
-    const isMobile =
-      request.headers['x-platform'] === 'mobile' ||
-      request.headers['x-platform'] === 'react-native';
-    return {
-      access_token: responseData.access_token,
-      ...(isMobile && { refreshToken: responseData.refreshToken }),
-    };
   }
 
   @Post('logout')
-  @UseGuards(AuthGuard('jwt'))
+  @UseGuards(OptionalJwtAuthGuard)
   async logout(
-    @Request() req: RequestWithUser,
+    @Req() req: RequestWithRefreshCookie & { user?: { userId: string } },
+    @Body() body: RefreshDto,
     @Res({ passthrough: true }) res: Response,
   ) {
-    await this.authService.logout(req.user.userId);
+    const isMobile = ['mobile', 'react-native'].includes(
+      String(req.headers['x-platform']),
+    );
+    const refreshToken = isMobile
+      ? body?.refreshToken
+      : req.cookies?.refresh_token || body?.refreshToken;
+    if (refreshToken) {
+      await this.refreshTokenService.revokeByToken(refreshToken);
+    } else if (req.user?.userId) {
+      await this.authService.logout(req.user.userId);
+    }
 
     const isProduction = process.env.NODE_ENV === 'production';
     const cookieOptions = {
@@ -291,8 +282,10 @@ export class AuthController {
       sameSite: 'lax' as const,
     };
 
-    res.clearCookie('access_token', cookieOptions);
-    res.clearCookie('refresh_token', cookieOptions);
+    if (!isMobile) {
+      res.clearCookie('access_token', cookieOptions);
+      res.clearCookie('refresh_token', cookieOptions);
+    }
 
     return { message: 'Desconectado com sucesso' };
   }

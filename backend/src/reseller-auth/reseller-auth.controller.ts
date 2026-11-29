@@ -108,13 +108,14 @@ export class ResellerAuthController {
   }
 
   @Post('logout')
-  @UseGuards(AuthGuard('reseller-jwt'))
   async logout(
-    @Req() req: RequestWithReseller,
+    @Req() req: RequestWithCookies,
+    @Body() dto: ResellerRefreshDto,
     @Res({ passthrough: true }) res: Response,
   ) {
-    // Limpa cookie antes mesmo do service responder para evitar sessão fantasma no browser.
+    const token = req.cookies?.[RESELLER_REFRESH_COOKIE] || dto?.refreshToken;
+    if (token) await this.resellerAuthService.logoutByRefreshToken(token);
     this.clearCookies(res);
-    return this.resellerAuthService.logout(req.user.resellerId);
+    return { message: 'Desconectado com sucesso' };
   }
 }

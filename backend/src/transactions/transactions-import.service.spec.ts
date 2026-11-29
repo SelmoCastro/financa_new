@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { TransactionsImportService } from './transactions-import.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiService } from '../ai/ai.service';
+import { SubscriptionService } from '../subscription/subscription.service';
 import { AuditService } from '../audit/audit.service';
 import { EncryptionService } from '../common/services/encryption.service';
 
@@ -171,6 +172,9 @@ function createServiceScenario({ skipFitIdLookup = false } = {}) {
       encryptDecimal: jest.fn((value: number | string) => String(value)),
       decryptDecimal: jest.fn((value: string) => value),
     } as unknown as EncryptionService,
+    {
+      reserveAiRequest: jest.fn().mockResolvedValue(true),
+    } as unknown as SubscriptionService,
   );
 
   return {
