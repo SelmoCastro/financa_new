@@ -1,6 +1,6 @@
 {
-  "version": "1.13.0",
-  "mobileVersion": "1.13.0",
+  "version": "1.13.1",
+  "mobileVersion": "1.13.1",
   "minRequiredVersion": "1.7.0",
-  "releaseNotes": "### Melhorias\n- Formulário global de receitas e despesas, com categorias personalizadas e formatação automática de valores em centavos.\n- Melhorias em contas, metas, faturas, recorrências, extrato e Dashboard na web, API e Android.\n\n### Correções\n- Importação de extratos com saldo atualizado uma vez por lançamento, comparação de duplicatas por conta ou cartão e suporte a aplicações e resgates na prévia.\n- Correções no acesso do Android e na disponibilidade dos arquivos web durante deploys.\n\n### Infraestrutura\n- Deploy contínuo da web e da API na VPS com Docker e verificações automatizadas."
+  "releaseNotes": "### Infraestrutura\n- Automatiza o CI dos PRs de release e a sincronização dos lockfiles.\n- A verificação da VPS aguarda a publicação do APK completo, sem intervenção manual."
 }
