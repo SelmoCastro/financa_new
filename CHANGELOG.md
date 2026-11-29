@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.13.1] (2026-11-29)
+
+### Infraestrutura
+- Automatiza o CI dos PRs de release e a sincronização dos lockfiles.
+- A verificação da VPS aguarda a publicação do APK completo, sem intervenção manual.
+
 ## [1.13.0] (2026-11-28)
 
 ### Melhorias
