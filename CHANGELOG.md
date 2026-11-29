@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.13.2] (2026-11-29)
+
+Validação temporária do check obrigatório do Version Bump. PR de teste sem publicação.
+
 ## [1.13.1] (2026-11-29)
 
 ### Infraestrutura
