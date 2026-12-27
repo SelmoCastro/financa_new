@@ -2,7 +2,13 @@
 
 O workflow **Deploy VPS** publica frontend e API depois que o CI de `master` passa. A revisão precisa estar em `master`, branch protegida de produção. Antes da primeira troca, execute manualmente **Deploy VPS** em `master` para testar o SSH do Actions. Em seguida, execute o **CI** manualmente em `master` para publicar. Após validar a produção, configure a variável de repositório `FINANZA_DOCKER_AUTO_DEPLOY=true` para habilitar deploys por push. Reexecutar o CI de `master` também dispara uma nova tentativa. A publicação não depende da geração de um APK.
 
-O GitHub usa o ambiente `production` e os segredos `VPS_HOST`, `VPS_SSH_KEY`, `VPS_USER` e, quando configurado, `VPS_SSH_PORT` (padrão 8443). O workflow fixa a chave pública SSH da VPS. Em uma troca de servidor ou da chave de host, atualize a chave fixada após verificar a identidade da VPS.
+O GitHub usa `VPS_HOST`, `FINANZA_CI_SSH_KEY` e, quando configurado, `VPS_SSH_PORT` (padrão 8443). O cliente fixa a chave pública da VPS em `deploy/finanza-ci-ssh.sh`. Em uma troca de servidor ou da chave de host, atualize a chave fixada após verificar a identidade da VPS.
+
+O Actions entra como `finanza-ci` com uma chave própria. A entrada SSH impõe `restrict,command="/usr/local/sbin/finanza-ci-entry"` em um `authorized_keys` de propriedade de root. A conta usa Bash para executar o comando forçado e fica fora dos grupos `sudo` e `docker`. Mantenha o diretório pessoal e o `authorized_keys` sob controle de root.
+
+Instale `finanza-ci-entry.sh` como `/usr/local/sbin/finanza-ci-entry` com modo 755 e `finanza-ci-command.sh` como `/usr/local/sbin/finanza-ci-command` com modo 750, ambos de propriedade de root. Autorize apenas `finanza-ci ALL=(root) NOPASSWD: /usr/local/sbin/finanza-ci-command` em um arquivo validado por `visudo`. O comando aceita a checagem de acesso, o deploy de um SHA completo, a publicação de APK e o reparo do asset estático conhecido. O upload chega por stdin e é conferido por tamanho e SHA-256. A checagem `check-upload` confere a transferência sem publicar o arquivo.
+
+Use a conta administrativa `finanza-admin` com chave humana separada para manutenção. Valide uma segunda sessão com `sudo` e confira integrações antigas antes de alterar o acesso direto de root.
 
 ## Preparação do servidor
 

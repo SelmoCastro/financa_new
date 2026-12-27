@@ -25,7 +25,6 @@ permissions:
 
 env:
   VPS_HOST: ${{ secrets.VPS_HOST }}
-  VPS_USER: ${{ secrets.VPS_USER || 'root' }}
   VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || '8443' }}
   VERSION: ${{ inputs.release_tag || github.ref_name }}
 
@@ -159,34 +158,23 @@ jobs:
              "Financa_new_v${VER_NUM}.apk"
           echo "APK_NAME=Financa_new_v${VER_NUM}.apk" >> $GITHUB_ENV
 
+      - name: Checkout workflow SSH client
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: deploy/finanza-ci-ssh.sh
+          sparse-checkout-cone-mode: false
+          path: .finanza-ops
+          persist-credentials: false
+
       - name: Upload APK to VPS
+        env:
+          FINANZA_CI_SSH_KEY: ${{ secrets.FINANZA_CI_SSH_KEY }}
         run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -p ${{ env.VPS_SSH_PORT }} -H ${{ env.VPS_HOST }} >> ~/.ssh/known_hosts 2>/dev/null || true
-
-          VERSION="${{ env.VERSION }}"
-          VER_NUM="${VERSION#v}"
-          APK_DEST="/var/www/finanzaai.tech/downloads/Financa_new_v${VER_NUM}.apk"
-
-          echo "📤 Uploading APK..."
-          scp -P ${{ env.VPS_SSH_PORT }} -i ~/.ssh/deploy_key \
-            -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -O \
-            "${{ env.APK_NAME }}" \
-            ${{ env.VPS_USER }}@${{ env.VPS_HOST }}:/tmp/finanza-${VER_NUM}.apk
-
-          echo "🔗 Creating symlink..."
-          ssh -p ${{ env.VPS_SSH_PORT }} -i ~/.ssh/deploy_key ${{ env.VPS_USER }}@${{ env.VPS_HOST }} << EOF
-            set -eu
-            staged=\$(mktemp "${APK_DEST}.XXXXXX")
-            trap 'rm -f "\$staged"' EXIT
-            install -m 0644 "/tmp/finanza-${VER_NUM}.apk" "\$staged"
-            mv -f "\$staged" "${APK_DEST}"
-            ln -sf ${APK_DEST} /var/www/finanzaai.tech/downloads/Financa_new.apk
-            rm /tmp/finanza-${VER_NUM}.apk
-            echo "✅ APK deployed: ${APK_DEST}"
-          EOF
+          set -euo pipefail
+          digest=$(sha256sum "$APK_NAME")
+          bash .finanza-ops/deploy/finanza-ci-ssh.sh \
+            "publish-release ${VERSION#v} ${digest%% *}" < "$APK_NAME"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
