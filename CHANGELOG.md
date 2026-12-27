@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.13.3] (2026-12-27)
+
+Correções de segurança no Android. Filas offline e cache ficam vinculados à sessão da conta. O bloqueio biométrico protege a navegação e as telas do app. A validação TLS do app permanece ativa.
+
 ## [1.13.2] (2026-11-29)
 
 ### Infraestrutura

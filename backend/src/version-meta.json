@@ -1,6 +1,6 @@
 {
-  "version": "1.13.2",
-  "mobileVersion": "1.13.2",
+  "version": "1.13.3",
+  "mobileVersion": "1.13.3",
   "minRequiredVersion": "1.7.0",
-  "releaseNotes": "### Infraestrutura\n- O GitHub App do FinanzaAI abre os PRs de release e inicia o CI obrigatório da master automaticamente."
+  "releaseNotes": "Correções de segurança no Android. Filas offline e cache ficam vinculados à sessão da conta. O bloqueio biométrico protege a navegação e as telas do app. A validação TLS do app permanece ativa."
 }
