@@ -11,8 +11,7 @@ import {
  * Current SPKI SHA-256 pins for api.finanzaai.tech.
  *
  * Keep a leaf and issuing-intermediate pin. The intermediate prevents an
- * ordinary leaf renewal from locking out users; the expiry date is a controlled
- * availability failsafe if the pin set is not rotated before renewal.
+ * ordinary leaf renewal from locking out users. Release CI checks the live chain.
  */
 export const FINANZA_API_PINNING: PinningOptions = {
   "api.finanzaai.tech": {
@@ -21,7 +20,6 @@ export const FINANZA_API_PINNING: PinningOptions = {
       "e1aEFcUUHIrYbgqVuGC91MC0igyqB9z7KCGhDzfK/Zg=",
       "s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=",
     ],
-    expirationDate: "2026-09-01",
   },
 };
 

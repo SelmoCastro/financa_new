@@ -7,10 +7,8 @@ import {
   Body,
   Patch,
   Param,
-  Delete,
   UseGuards,
   Request,
-  ForbiddenException,
 } from '@nestjs/common';
 import { UsersService } from './users.service';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -44,13 +42,5 @@ export class UsersController {
     @Request() req: RequestWithUser,
   ) {
     return this.usersService.update(id, updateUserDto, req.user.userId);
-  }
-
-  @Delete(':id')
-  remove(@Param('id') id: string, @Request() req: RequestWithUser) {
-    if (id !== req.user.userId) {
-      throw new ForbiddenException('You can only delete your own profile');
-    }
-    return this.usersService.remove(id);
   }
 }

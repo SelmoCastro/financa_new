@@ -9,7 +9,7 @@ import { CreateErrorReportDto } from './dto/create-error-report.dto';
 export class ErrorsService {
   constructor(private prisma: PrismaService) {}
 
-  async createReport(dto: CreateErrorReportDto) {
+  async createReport(dto: CreateErrorReportDto, userId?: string) {
     const data: {
       message: string;
       platform: string;
@@ -18,7 +18,6 @@ export class ErrorsService {
       appVersion?: string;
       deviceId?: string;
       userId?: string;
-      createdAt?: Date;
     } = {
       message: dto.message,
       platform: dto.platform || 'unknown',
@@ -28,13 +27,17 @@ export class ErrorsService {
     if (dto.componentStack) data.componentStack = dto.componentStack;
     if (dto.appVersion) data.appVersion = dto.appVersion;
     if (dto.deviceId) data.deviceId = dto.deviceId;
-    if (dto.userId) data.userId = dto.userId;
-    if (dto.timestamp) data.createdAt = new Date(dto.timestamp);
+    if (userId) data.userId = userId;
 
     const report = await this.prisma.errorReport.create({ data });
 
     console.error(
-      `[ErrorReport] ${dto.platform || 'unknown'} | v${dto.appVersion || '?'} | ${this.sanitizeForLog(dto.message)}`,
+      JSON.stringify({
+        event: 'client_error_report',
+        platform: this.sanitizeForLog(dto.platform || 'unknown'),
+        appVersion: this.sanitizeForLog(dto.appVersion || '?'),
+        message: this.sanitizeForLog(dto.message),
+      }),
     );
 
     return report;

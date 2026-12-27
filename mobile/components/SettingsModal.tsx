@@ -185,15 +185,13 @@ export default function SettingsModal({ visible, onClose }: SettingsModalProps) 
           return;
         }
 
-        const result = await authenticateBiometric({
-          promptMessage: t('settings.biometric.enablePrompt'),
-          cancelLabel: t('settings.cancel'),
-        });
-
-        if (!result.success) {
-          return;
-        }
       }
+
+      const result = await authenticateBiometric({
+        promptMessage: nextValue ? t('settings.biometric.enablePrompt') : t('settings.biometric.unlockTitle'),
+        cancelLabel: t('settings.cancel'),
+      });
+      if (!result.success) return;
 
       await setBiometricLockEnabled(nextValue);
       setBiometricEnabledState(nextValue);

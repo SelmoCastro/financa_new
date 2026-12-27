@@ -26,7 +26,6 @@ import { ReportsModule } from './reports/reports.module';
 import { EmailModule } from './email/email.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { SocialModule } from './social/social.module';
-import { VerifiedEmailGuard } from './auth/verified-email.guard';
 import { AdminGuard } from './common/guards/admin.guard';
 import { SubscriptionModule } from './subscription/subscription.module';
 import { AuditModule } from './audit/audit.module';
@@ -100,10 +99,6 @@ import { ResellerAuthModule } from './reseller-auth/reseller-auth.module';
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
-    },
-    {
-      provide: APP_GUARD,
-      useClass: VerifiedEmailGuard,
     },
     {
       provide: APP_INTERCEPTOR,

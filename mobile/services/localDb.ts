@@ -105,10 +105,11 @@ export async function enqueueOfflineMutation(input: {
   payload?: unknown;
   localEntityId?: string;
   id?: string;
+  userId: string;
 }) {
   await initLocalDb();
   const db = await getDb();
-  const userId = await getCurrentUserIdScope();
+  const userId = input.userId;
   const now = new Date().toISOString();
   const id = input.id || makeLocalId(input.entityType);
   const encryptedPayload = input.payload === undefined
@@ -116,10 +117,22 @@ export async function enqueueOfflineMutation(input: {
     : await encryptString(JSON.stringify(input.payload));
 
   await db.runAsync(
-    `INSERT OR REPLACE INTO offline_queue (
+    `INSERT INTO offline_queue (
       id, user_id, entity_type, operation, endpoint, method, payload_json,
       local_entity_id, status, retry_count, last_error, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      entity_type = excluded.entity_type,
+      operation = excluded.operation,
+      endpoint = excluded.endpoint,
+      method = excluded.method,
+      payload_json = excluded.payload_json,
+      local_entity_id = excluded.local_entity_id,
+      status = 'pending',
+      retry_count = 0,
+      last_error = NULL,
+      updated_at = excluded.updated_at
+    WHERE offline_queue.user_id = excluded.user_id`,
     [
       id,
       userId,
@@ -153,10 +166,10 @@ async function decryptQueueRows(rows: OfflineQueueRow[]): Promise<OfflineQueueRo
   return decrypted;
 }
 
-export async function listPendingQueue(entityTypes?: OfflineEntityType[]) {
+export async function listPendingQueue(entityTypes?: OfflineEntityType[], owner?: string) {
   await initLocalDb();
   const db = await getDb();
-  const userId = await getCurrentUserIdScope();
+  const userId = owner ?? await getCurrentUserIdScope();
   let rows: OfflineQueueRow[];
 
   if (!entityTypes || entityTypes.length === 0) {
@@ -184,25 +197,26 @@ export async function markQueueSynced(id: string) {
   );
 }
 
-export async function markQueueFailed(id: string, error: string) {
+export async function markQueueFailed(id: string, error: string, userId: string) {
   await initLocalDb();
   const db = await getDb();
   await db.runAsync(
     `UPDATE offline_queue
      SET status = 'failed', retry_count = retry_count + 1, last_error = ?, updated_at = ?
-     WHERE id = ?`,
-    [error, new Date().toISOString(), id]
+     WHERE id = ? AND user_id = ?`,
+    [error, new Date().toISOString(), id, userId]
   );
 }
 
-export async function deleteQueueItem(id: string) {
+export async function deleteQueueItem(id: string, userId: string) {
   await initLocalDb();
   const db = await getDb();
-  await db.runAsync(`DELETE FROM offline_queue WHERE id = ?`, [id]);
+  await db.runAsync(`DELETE FROM offline_queue WHERE id = ? AND user_id = ?`, [id, userId]);
 }
 
 export async function upsertLocalEntity<T>(input: {
   id?: string;
+  userId: string;
   entityType: OfflineEntityType;
   serverId?: string | null;
   data: T;
@@ -211,7 +225,7 @@ export async function upsertLocalEntity<T>(input: {
 }) {
   await initLocalDb();
   const db = await getDb();
-  const userId = await getCurrentUserIdScope();
+  const userId = input.userId;
   const now = new Date().toISOString();
   const id = input.id || makeLocalId(input.entityType);
   const encryptedData = await encryptString(JSON.stringify(input.data));
@@ -226,7 +240,8 @@ export async function upsertLocalEntity<T>(input: {
       data_json = excluded.data_json,
       pending_sync = excluded.pending_sync,
       deleted_locally = excluded.deleted_locally,
-      updated_at = excluded.updated_at`,
+      updated_at = excluded.updated_at
+    WHERE local_entities.user_id = excluded.user_id`,
     [
       id,
       userId,
@@ -278,10 +293,10 @@ export async function listLocalEntities<T>(entityType: OfflineEntityType, option
   );
 }
 
-export async function deleteLocalEntity(id: string) {
+export async function deleteLocalEntity(id: string, userId: string) {
   await initLocalDb();
   const db = await getDb();
-  await db.runAsync(`DELETE FROM local_entities WHERE id = ?`, [id]);
+  await db.runAsync(`DELETE FROM local_entities WHERE id = ? AND user_id = ?`, [id, userId]);
 }
 
 export async function clearCurrentUserLocalDb() {

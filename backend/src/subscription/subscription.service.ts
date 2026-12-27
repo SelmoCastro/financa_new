@@ -84,20 +84,27 @@ export class SubscriptionService {
     return PLAN_LIMITS[plan];
   }
 
-  async canUseAi(userId: string): Promise<boolean> {
-    const plan = await this.getPlan(userId);
-    const limits = PLAN_LIMITS[plan];
-    if (limits.aiRequestsPerDay === -1) return true;
-
-    // Count today's AI requests
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const count = await this.prisma.aiRequestLog.count({
-      where: { userId, createdAt: { gte: today } },
+  async reserveAiRequest(userId: string, endpoint: string): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+      const now = new Date();
+      const subscription = await tx.subscription.findUnique({
+        where: { userId },
+      });
+      const premium =
+        subscription?.plan === 'premium' &&
+        (!subscription.expiresAt || subscription.expiresAt > now);
+      if (!premium) {
+        const today = new Date(now);
+        today.setHours(0, 0, 0, 0);
+        const count = await tx.aiRequestLog.count({
+          where: { userId, createdAt: { gte: today } },
+        });
+        if (count >= PLAN_LIMITS.free.aiRequestsPerDay) return false;
+      }
+      await tx.aiRequestLog.create({ data: { userId, endpoint } });
+      return true;
     });
-
-    return count < limits.aiRequestsPerDay;
   }
 
   async upgrade(userId: string, plan: PlanType, expiresAt?: Date) {

@@ -116,9 +116,10 @@ export const ResellerPortalView: React.FC = () => {
 
   const handleLogout = async () => {
     try {
-      await resellerApi.post('/reseller-portal/auth/logout');
-    } finally {
+      await resellerApi.post('/reseller-portal/auth/logout', {});
       navigate('/revendedor/login');
+    } catch {
+      setError('Não foi possível encerrar a sessão. Tente novamente.');
     }
   };
 

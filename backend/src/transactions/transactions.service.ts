@@ -85,7 +85,8 @@ export class TransactionsService {
         );
     }
 
-    const cashAccountId = type === TransactionType.EXPENSE && creditCardId ? null : accountId;
+    const cashAccountId =
+      type === TransactionType.EXPENSE && creditCardId ? null : accountId;
 
     return this.prisma.$transaction(async (tx) => {
       // CRITICAL: Balance check + row lock before EXPENSE to prevent overdraft
@@ -209,6 +210,10 @@ export class TransactionsService {
       include: { category: true },
     });
 
+    const textCell = (value: string) => {
+      const literal = /^\s*[=+@-]|^[\t\r\n]/u.test(value) ? "'" + value : value;
+      return '"' + literal.replace(/"/g, '""') + '"';
+    };
     const headers = ['Data', 'Descrição', 'Valor', 'Tipo', 'Categoria'];
     const rows = transactions.map((t) => {
       const date = new Date(t.date).toLocaleDateString('pt-BR');
@@ -221,10 +226,10 @@ export class TransactionsService {
         t.category?.name || t.categoryLegacy || 'Sem categoria';
       return [
         date,
-        `"${t.description}"`,
+        textCell(t.description),
         amount,
         type,
-        `"${categoryName}"`,
+        textCell(categoryName),
       ].join(';');
     });
 
@@ -419,17 +424,24 @@ export class TransactionsService {
           : decryptAmount(oldTx.amount, this.encryption);
       const newType = updateTransactionDto.type ?? oldTxType;
 
-      const newCardId = updateTransactionDto.creditCardId === undefined
-        ? oldTx.creditCardId
-        : updateTransactionDto.creditCardId;
+      const newCardId =
+        updateTransactionDto.creditCardId === undefined
+          ? oldTx.creditCardId
+          : updateTransactionDto.creditCardId;
       // A associação de compras antigas indica um débito já registrado.
-      const keepsLegacyDebit = oldTxType === TransactionType.EXPENSE &&
-        Boolean(oldTx.creditCardId && oldTx.accountId && oldTx.creditCardId === newCardId);
-      const newAccountId = newType === TransactionType.EXPENSE && newCardId && !keepsLegacyDebit
-        ? null
-        : updateTransactionDto.accountId === undefined
-          ? oldTx.accountId
-          : updateTransactionDto.accountId;
+      const keepsLegacyDebit =
+        oldTxType === TransactionType.EXPENSE &&
+        Boolean(
+          oldTx.creditCardId &&
+          oldTx.accountId &&
+          oldTx.creditCardId === newCardId,
+        );
+      const newAccountId =
+        newType === TransactionType.EXPENSE && newCardId && !keepsLegacyDebit
+          ? null
+          : updateTransactionDto.accountId === undefined
+            ? oldTx.accountId
+            : updateTransactionDto.accountId;
 
       // VULN-05: Lock the new account row if it's different from the old one
       if (newAccountId && newAccountId !== oldTx.accountId) {

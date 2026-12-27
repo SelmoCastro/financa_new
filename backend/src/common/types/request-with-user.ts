@@ -8,5 +8,6 @@ export interface RequestWithUser extends Request {
     userId: string;
     email?: string;
     isAdmin?: boolean;
+    isEmailVerified?: boolean;
   };
 }

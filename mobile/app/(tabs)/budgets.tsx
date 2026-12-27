@@ -174,7 +174,7 @@ export default function BudgetsScreen() {
         } catch (error: any) {
             const status = error?.response?.status;
             const code = error?.code;
-            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
+            if (error?.code === 'ERR_CANCELED') return;            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
             if (isNetworkError) {
                 try {
                     const optimistic = editingBudget
@@ -232,7 +232,7 @@ export default function BudgetsScreen() {
                         } catch (error: any) {
                             const status = error?.response?.status;
                             const code = error?.code;
-                            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
+                            if (error?.code === 'ERR_CANCELED') return;                            const isNetworkError = !status || code === 'ERR_NETWORK' || code === 'ECONNABORTED' || String(error?.message || '').toLowerCase().includes('network');
                             if (isNetworkError) {
                                 try {
                                     await offlineBudgetQueue.queueBudgetDelete(budget);

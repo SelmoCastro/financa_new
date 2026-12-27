@@ -73,6 +73,19 @@ export class EmailService implements OnModuleInit {
       : 'https://finanzaai.tech';
   }
 
+  private escapeDisplayName(name: string) {
+    return (name || 'Usuário').replace(/[&<>"']/g, (character) => {
+      const entities: Record<string, string> = {
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+      };
+      return entities[character];
+    });
+  }
+
   async sendVerificationEmail(email: string, name: string, token: string) {
     const frontendAppUrl = this.getFrontendAppUrl();
     const verificationUrl = `${frontendAppUrl}/verify-email?token=${token}`;
@@ -82,7 +95,7 @@ export class EmailService implements OnModuleInit {
         <div style="text-align: center; padding: 20px 0; border-bottom: 3px solid #10b981;">
           <h1 style="color: #10b981; margin: 0;">Finanza AI</h1>
         </div>
-        <h2>Olá, ${name || 'Usuário'}!</h2>
+        <h2>Olá, ${this.escapeDisplayName(name)}!</h2>
         <p>Falta pouco para você começar a controlar suas finanças com o Finanza.</p>
         <p>Clique no botão abaixo para confirmar seu e-mail e ativar sua conta:</p>
         <div style="text-align: center; margin: 30px 0;">
@@ -107,7 +120,7 @@ export class EmailService implements OnModuleInit {
           <h1 style="color: #3b82f6; margin: 0;">Finanza AI</h1>
         </div>
         <h2>Recuperação de Senha</h2>
-        <p>Olá, ${name || 'Usuário'}, recebemos um pedido para redefinir a senha da sua conta no Finanza.</p>
+        <p>Olá, ${this.escapeDisplayName(name)}, recebemos um pedido para redefinir a senha da sua conta no Finanza.</p>
         <p>Se foi você, clique no botão abaixo para criar uma nova senha:</p>
         <div style="text-align: center; margin: 30px 0;">
           <a href="${resetUrl}" style="background-color: #3b82f6; color: white; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block; font-size: 16px;">Redefinir Senha</a>

@@ -34,11 +34,21 @@ export class UsersService {
       .digest('hex');
   }
 
+  emailForStorage(email: string) {
+    return {
+      email: this.encryption.encrypt(email) ?? email,
+      emailHash: this.hashEmail(email),
+    };
+  }
+
+  readStoredText(email: string) {
+    return this.encryption.decrypt(email) || email;
+  }
+
   /** Encrypt PII fields (email, name) before persisting */
   private encryptUserData(data: { email: string; name?: string | null }) {
     return {
-      email: this.encryption.encrypt(data.email),
-      emailHash: this.hashEmail(data.email),
+      ...this.emailForStorage(data.email),
       name: data.name != null ? this.encryption.encrypt(data.name) : null,
     };
   }
@@ -50,7 +60,7 @@ export class UsersService {
   ): T {
     return {
       ...user,
-      email: this.encryption.decrypt(user.email) || user.email,
+      email: this.readStoredText(user.email),
       name:
         user.name != null
           ? this.encryption.decrypt(user.name) || user.name

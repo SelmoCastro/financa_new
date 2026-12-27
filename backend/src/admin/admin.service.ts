@@ -327,7 +327,6 @@ export class AdminService {
     await this.prisma.refreshToken.deleteMany({
       where: { userId: targetUserId },
     });
-    await this.prisma.auditLog.deleteMany({ where: { actorId: targetUserId } });
     await this.prisma.user.delete({ where: { id: targetUserId } });
 
     return { success: true, deletedUserId: targetUserId };

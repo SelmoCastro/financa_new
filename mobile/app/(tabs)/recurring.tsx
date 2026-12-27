@@ -146,7 +146,8 @@ export default function RecurringScreen() {
     } catch (error: any) {
       const errorCode = error?.code;
       const status = error?.response?.status;
-      const isNetworkError = !status || 
+      if (errorCode === 'ERR_CANCELED') return;
+      const isNetworkError = !status ||
         errorCode === 'ERR_NETWORK' || 
         errorCode === 'ECONNABORTED' ||
         String(error?.message || '').toLowerCase().includes('network');
@@ -228,7 +229,8 @@ export default function RecurringScreen() {
           } catch (error: any) {
             const errorCode = error?.code;
             const status = error?.response?.status;
-            const isNetworkError = !status || 
+            if (errorCode === 'ERR_CANCELED') return;
+            const isNetworkError = !status ||
               errorCode === 'ERR_NETWORK' || 
               errorCode === 'ECONNABORTED' ||
               String(error?.message || '').toLowerCase().includes('network');

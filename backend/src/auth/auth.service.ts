@@ -33,7 +33,9 @@ type AuthenticatedUser = {
   hashedRefreshToken: string | null;
 };
 
-type PublicAuthUser = Omit<AuthenticatedUser, 'password'>;
+type ValidatedAuthUser = Omit<AuthenticatedUser, 'password'> & {
+  passwordVersion: string;
+};
 
 @Injectable()
 export class AuthService {
@@ -48,7 +50,7 @@ export class AuthService {
     private configService: ConfigService,
   ) {}
 
-  async validateUser(email: string, pass: string): Promise<PublicAuthUser> {
+  async validateUser(email: string, pass: string): Promise<ValidatedAuthUser> {
     const user = (await this.usersService.findOneByEmail(
       email,
     )) as AuthenticatedUser | null;
@@ -79,8 +81,7 @@ export class AuthService {
         targetId: user.id,
       });
       const { password, ...result } = user;
-      void password;
-      return result;
+      return { ...result, passwordVersion: password };
     }
 
     // Failed login — increment counter
@@ -124,6 +125,7 @@ export class AuthService {
     isEmailVerified: boolean,
     isAdmin: boolean = false,
     context?: { ip?: string | null; userAgent?: string | null },
+    passwordVersion?: string,
   ) {
     const payload: Record<string, unknown> = {
       sub: userId,
@@ -148,8 +150,10 @@ export class AuthService {
     const accessToken = this.jwtService.sign(payload, { expiresIn: '15m' });
 
     // Use RefreshTokenService for opaque refresh tokens (Pilar 1: token family)
-    const { token: refreshToken } =
-      await this.refreshTokenService.createFamily(userId);
+    const { token: refreshToken } = await this.refreshTokenService.createFamily(
+      userId,
+      passwordVersion,
+    );
 
     return { accessToken, refreshToken };
   }
@@ -158,7 +162,7 @@ export class AuthService {
     user: {
       id: string;
       email: string;
-      password?: string;
+      passwordVersion?: string;
       name?: string | null;
       isEmailVerified: boolean;
       isAdmin: boolean;
@@ -171,6 +175,7 @@ export class AuthService {
       user.isEmailVerified,
       user.isAdmin,
       context,
+      user.passwordVersion,
     );
 
     return {
@@ -189,72 +194,6 @@ export class AuthService {
   async logout(userId: string) {
     await this.refreshTokenService.revokeAll(userId);
     return { message: 'Desconectado com sucesso' };
-  }
-
-  /**
-   * Pilar 1: Rotate refresh token via RefreshTokenService.
-   * Accepts both opaque tokens (new, via RefreshTokenService) and legacy JWTs.
-   */
-  async refreshTokens(userId: string, refreshToken: string) {
-    // Try RefreshTokenService first (Pilar 1: opaque token rotation)
-    try {
-      const result = await this.refreshTokenService.rotate(
-        userId,
-        refreshToken,
-      );
-      // Generate new access token
-      const user = await this.prisma.user.findUnique({ where: { id: userId } });
-      if (!user) throw new Error('User not found');
-      const accessToken = this.jwtService.sign(
-        {
-          sub: userId,
-          email: user.email,
-          isEmailVerified: user.isEmailVerified,
-          isAdmin: user.isAdmin,
-        },
-        { expiresIn: '15m' },
-      );
-      return {
-        access_token: accessToken,
-        refreshToken: result.token,
-      };
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : null;
-      if (
-        message === 'REFRESH_TOKEN_EXPIRED' ||
-        message === 'REFRESH_TOKEN_REUSE'
-      ) {
-        throw new UnauthorizedException('Access Denied: ' + message);
-      }
-      // REFRESH_TOKEN_INVALID → fall through to legacy JWT path below
-    }
-
-    // Fallback: legacy JWT refresh token (backward compat during migration)
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user || !user.hashedRefreshToken) {
-      throw new UnauthorizedException('Access Denied');
-    }
-    const refreshTokenMatches = await bcrypt.compare(
-      refreshToken,
-      user.hashedRefreshToken,
-    );
-    if (!refreshTokenMatches) {
-      await this.prisma.user.update({
-        where: { id: userId },
-        data: { hashedRefreshToken: null },
-      });
-      throw new UnauthorizedException('Access Denied: Invalid Refresh Token');
-    }
-    const tokens = await this.generateTokens(
-      user.id,
-      user.email,
-      user.isEmailVerified,
-      user.isAdmin,
-    );
-    return {
-      access_token: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-    };
   }
 
   async register(
@@ -284,7 +223,7 @@ export class AuthService {
 
     // Gerar token de verificação de email e enviar
     const verifyToken = crypto.randomBytes(32).toString('hex');
-    const hashedVerifyToken = await bcrypt.hash(verifyToken, 10);
+    const hashedVerifyToken = this.digestVerificationToken(verifyToken);
     await this.prisma.verificationToken.create({
       data: {
         token: hashedVerifyToken,
@@ -312,37 +251,33 @@ export class AuthService {
     };
   }
 
+  private digestVerificationToken(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
   async verifyEmail(token: string) {
-    // Find all EMAIL_VERIFY tokens and compare with bcrypt
-    // (tokens are stored hashed, so we can't look up by plaintext)
-    const candidates = await this.prisma.verificationToken.findMany({
-      where: {
-        type: 'EMAIL_VERIFY',
-        expiresAt: { gte: new Date() },
-        createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
-      },
-      include: { user: true },
+    const digest = this.digestVerificationToken(token);
+    const candidate = await this.prisma.verificationToken.findUnique({
+      where: { token: digest },
+      select: { userId: true },
     });
+    if (!candidate) throw new BadRequestException('Invalid verification token');
 
-    let verificationToken: (typeof candidates)[number] | null = null;
-    for (const candidate of candidates) {
-      if (await bcrypt.compare(token, candidate.token)) {
-        verificationToken = candidate;
-        break;
-      }
-    }
-
-    if (!verificationToken) {
-      throw new BadRequestException('Invalid verification token');
-    }
-
-    await this.prisma.user.update({
-      where: { id: verificationToken.userId },
-      data: { isEmailVerified: true },
-    });
-
-    await this.prisma.verificationToken.delete({
-      where: { id: verificationToken.id },
+    await this.prisma.$transaction(async (tx) => {
+      await this.refreshTokenService.lockUser(tx, candidate.userId);
+      const consumed = await tx.verificationToken.deleteMany({
+        where: {
+          token: digest,
+          type: 'EMAIL_VERIFY',
+          expiresAt: { gte: new Date() },
+        },
+      });
+      if (consumed.count !== 1)
+        throw new BadRequestException('Invalid verification token');
+      await tx.user.update({
+        where: { id: candidate.userId },
+        data: { isEmailVerified: true },
+      });
     });
     return { message: 'Email successfully verified' };
   }
@@ -356,30 +291,39 @@ export class AuthService {
       };
     }
 
-    // Per-user rate limit: max 1 reset email per 5 minutes
-    const recentToken = await this.prisma.verificationToken.findFirst({
-      where: {
-        userId: user.id,
-        type: 'PASSWORD_RESET',
-        createdAt: { gte: new Date(Date.now() - 5 * 60 * 1000) },
-      },
+    const token = crypto.randomBytes(32).toString('hex');
+    const issued = await this.prisma.$transaction(async (tx) => {
+      await this.refreshTokenService.lockUser(tx, user.id);
+      const current = await tx.user.findUnique({
+        where: { id: user.id },
+        select: { emailHash: true },
+      });
+      if (current?.emailHash !== user.emailHash) return false;
+
+      // Per-user rate limit: max 1 reset email per 5 minutes
+      const recentToken = await tx.verificationToken.findFirst({
+        where: {
+          userId: user.id,
+          type: 'PASSWORD_RESET',
+          createdAt: { gte: new Date(Date.now() - 5 * 60 * 1000) },
+        },
+      });
+      if (recentToken) return false;
+      await tx.verificationToken.create({
+        data: {
+          token: this.digestVerificationToken(token),
+          type: 'PASSWORD_RESET',
+          userId: user.id,
+          expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        },
+      });
+      return true;
     });
-    if (recentToken) {
+
+    if (!issued)
       return {
         message: 'If that email is registered, a reset link will be sent.',
       };
-    }
-
-    const token = crypto.randomBytes(32).toString('hex');
-    const hashedToken = await bcrypt.hash(token, 10);
-    await this.prisma.verificationToken.create({
-      data: {
-        token: hashedToken,
-        type: 'PASSWORD_RESET',
-        userId: user.id,
-        expiresAt: new Date(Date.now() + 1 * 60 * 60 * 1000), // 1 hour
-      },
-    });
 
     // Dispara o email em background (fire-and-forget) para não travar a requisição HTTP caso o SMTP falhe/demore
     this.emailService
@@ -396,38 +340,40 @@ export class AuthService {
   }
 
   async resetPassword(token: string, newPassword: string) {
-    // Find all PASSWORD_RESET tokens and compare with bcrypt (tokens are stored hashed)
-    const candidates = await this.prisma.verificationToken.findMany({
-      where: {
-        type: 'PASSWORD_RESET',
-        expiresAt: { gte: new Date() },
-        createdAt: { gte: new Date(Date.now() - 2 * 60 * 60 * 1000) },
-      },
-      include: { user: true },
+    const digest = this.digestVerificationToken(token);
+    const verificationToken = await this.prisma.verificationToken.findUnique({
+      where: { token: digest },
+      select: { userId: true, type: true, expiresAt: true },
     });
-
-    let verificationToken: (typeof candidates)[number] | null = null;
-    for (const candidate of candidates) {
-      if (await bcrypt.compare(token, candidate.token)) {
-        verificationToken = candidate;
-        break;
-      }
-    }
-
-    if (!verificationToken) {
+    if (
+      verificationToken?.type !== 'PASSWORD_RESET' ||
+      verificationToken.expiresAt < new Date()
+    ) {
       throw new BadRequestException('Invalid or expired reset token');
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 12);
-    await this.prisma.user.update({
-      where: { id: verificationToken.userId },
-      data: { password: hashedPassword, hashedRefreshToken: null },
-    });
-    await this.refreshTokenService.revokeAll(verificationToken.userId);
-
-    // Revoke token
-    await this.prisma.verificationToken.deleteMany({
-      where: { userId: verificationToken.userId, type: 'PASSWORD_RESET' },
+    await this.prisma.$transaction(async (tx) => {
+      await this.refreshTokenService.lockUser(tx, verificationToken.userId);
+      const consumed = await tx.verificationToken.deleteMany({
+        where: {
+          token: digest,
+          type: 'PASSWORD_RESET',
+          expiresAt: { gte: new Date() },
+        },
+      });
+      if (consumed.count !== 1)
+        throw new BadRequestException('Invalid or expired reset token');
+      await tx.user.update({
+        where: { id: verificationToken.userId },
+        data: { password: hashedPassword, hashedRefreshToken: null },
+      });
+      await tx.refreshToken.deleteMany({
+        where: { userId: verificationToken.userId },
+      });
+      await tx.verificationToken.deleteMany({
+        where: { userId: verificationToken.userId, type: 'PASSWORD_RESET' },
+      });
     });
 
     // Audit log - password reset
@@ -440,15 +386,6 @@ export class AuthService {
     });
 
     return { message: 'Password has been successfully updated' };
-  }
-
-  /** V2: Verify JWT signature instead of just decoding (prevents token forgery) */
-  decodeJwt(token: string): {
-    sub: string;
-    email: string;
-    [key: string]: unknown;
-  } {
-    return this.jwtService.verify(token, { ignoreExpiration: true });
   }
 
   async getFullProfile(userId: string) {
@@ -473,6 +410,9 @@ export class AuthService {
     const { subscription, ...rest } = user;
     return {
       ...rest,
+      email: this.usersService.readStoredText(rest.email),
+      name:
+        rest.name === null ? null : this.usersService.readStoredText(rest.name),
       plan: subscription?.status === 'active' ? subscription.plan : 'free',
     };
   }
@@ -507,11 +447,19 @@ export class AuthService {
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 12);
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { password: hashedPassword, hashedRefreshToken: null },
+    await this.prisma.$transaction(async (tx) => {
+      await this.refreshTokenService.lockUser(tx, userId);
+      const updated = await tx.user.updateMany({
+        where: { id: userId, password: user.password },
+        data: { password: hashedPassword, hashedRefreshToken: null },
+      });
+      if (updated.count !== 1)
+        throw new BadRequestException('Senha atual incorreta');
+      await tx.refreshToken.deleteMany({ where: { userId } });
+      await tx.verificationToken.deleteMany({
+        where: { userId, type: 'PASSWORD_RESET' },
+      });
     });
-    await this.refreshTokenService.revokeAll(userId);
 
     void this.auditService.log({
       action: 'auth.password_change',
@@ -547,31 +495,36 @@ export class AuthService {
       throw new BadRequestException('Este e-mail já está em uso');
     }
 
-    // Update email and mark as unverified, revoke all sessions
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        email: newEmail,
-        isEmailVerified: false,
-        hashedRefreshToken: null,
-      },
-    });
-    await this.refreshTokenService.revokeAll(userId);
-
-    // Send verification email to the new address
     const verifyToken = crypto.randomBytes(32).toString('hex');
-    const hashedVerifyToken = await bcrypt.hash(verifyToken, 10);
-    await this.prisma.verificationToken.create({
-      data: {
-        token: hashedVerifyToken,
-        type: 'EMAIL_VERIFY',
-        userId,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      },
+    await this.prisma.$transaction(async (tx) => {
+      await this.refreshTokenService.lockUser(tx, userId);
+      const updated = await tx.user.updateMany({
+        where: { id: userId, password: user.password },
+        data: {
+          ...this.usersService.emailForStorage(newEmail),
+          isEmailVerified: false,
+          hashedRefreshToken: null,
+        },
+      });
+      if (updated.count !== 1) throw new BadRequestException('Senha incorreta');
+      await tx.refreshToken.deleteMany({ where: { userId } });
+      await tx.verificationToken.deleteMany({ where: { userId } });
+      await tx.verificationToken.create({
+        data: {
+          token: this.digestVerificationToken(verifyToken),
+          type: 'EMAIL_VERIFY',
+          userId,
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        },
+      });
     });
 
     this.emailService
-      .sendVerificationEmail(newEmail, user.name || 'Usuário', verifyToken)
+      .sendVerificationEmail(
+        newEmail,
+        user.name ? this.usersService.readStoredText(user.name) : 'Usuário',
+        verifyToken,
+      )
       .catch(() => {
         if (process.env.NODE_ENV !== 'production') {
           console.error(
@@ -666,26 +619,41 @@ export class AuthService {
       return { message: 'Email já verificado' };
     }
 
-    // Delete any existing EMAIL_VERIFY tokens for this user
-    await this.prisma.verificationToken.deleteMany({
-      where: { userId: user.id, type: 'EMAIL_VERIFY' },
-    });
-
-    // Generate a new verification token
     const verifyToken = crypto.randomBytes(32).toString('hex');
-    const hashedVerifyToken = await bcrypt.hash(verifyToken, 10);
-    await this.prisma.verificationToken.create({
-      data: {
-        token: hashedVerifyToken,
-        type: 'EMAIL_VERIFY',
-        userId: user.id,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), // 24 horas
-      },
+    const issued = await this.prisma.$transaction(async (tx) => {
+      await this.refreshTokenService.lockUser(tx, user.id);
+      const current = await tx.user.findUnique({
+        where: { id: user.id },
+        select: { email: true, isEmailVerified: true },
+      });
+      if (!current || current.email !== user.email || current.isEmailVerified)
+        return false;
+      await tx.verificationToken.deleteMany({
+        where: { userId: user.id, type: 'EMAIL_VERIFY' },
+      });
+      await tx.verificationToken.create({
+        data: {
+          token: this.digestVerificationToken(verifyToken),
+          type: 'EMAIL_VERIFY',
+          userId: user.id,
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        },
+      });
+      return true;
     });
+    if (!issued)
+      return {
+        message:
+          'Verificação não necessária ou e-mail alterado. Recarregue a página.',
+      };
 
     // Fire-and-forget email
     this.emailService
-      .sendVerificationEmail(user.email, user.name || 'Usuário', verifyToken)
+      .sendVerificationEmail(
+        this.usersService.readStoredText(user.email),
+        user.name ? this.usersService.readStoredText(user.name) : 'Usuário',
+        verifyToken,
+      )
       .catch(() => {
         if (process.env.NODE_ENV !== 'production') {
           console.error('Falha ao enviar verification email');

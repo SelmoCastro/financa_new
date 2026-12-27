@@ -30,9 +30,9 @@ export class ResellerJwtStrategy extends PassportStrategy(
 
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
+        ExtractJwt.fromAuthHeaderAsBearerToken(),
         (req: ResellerJwtCookieRequest | undefined) =>
           ResellerJwtStrategy.extractJwt(req),
-        ExtractJwt.fromAuthHeaderAsBearerToken(),
       ]),
       ignoreExpiration: false,
       secretOrKey: secret,
