@@ -17,8 +17,8 @@ export const FINANZA_API_PINNING: PinningOptions = {
   "api.finanzaai.tech": {
     includeSubdomains: false,
     publicKeyHashes: [
-      "e1aEFcUUHIrYbgqVuGC91MC0igyqB9z7KCGhDzfK/Zg=",
-      "s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=",
+      "6WU5yi2T7qdXfADwhAmrxN8PF/+GKauLvqi00VPC91s=",
+      "brzvtCELCIZUo4sD/qPX0ccRtPsd3DY6RfmxpOU9oB4=",
     ],
   },
 };
