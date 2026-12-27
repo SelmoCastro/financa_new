@@ -29,35 +29,35 @@ jobs:
     environment: production
     env:
       VPS_HOST: ${{ secrets.VPS_HOST }}
-      VPS_USER: ${{ secrets.VPS_USER || 'root' }}
       VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || '8443' }}
-      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+      FINANZA_CI_SSH_KEY: ${{ secrets.FINANZA_CI_SSH_KEY }}
       EVENT_NAME: ${{ github.event_name }}
       DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
+      - name: Checkout workflow SSH client
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: deploy/finanza-ci-ssh.sh
+          sparse-checkout-cone-mode: false
+          path: .finanza-ops
+          persist-credentials: false
+
       - name: Check VPS access or deploy the checked commit
         id: deploy
         shell: bash
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
-            command='test "$(id -u)" = 0 && test -x /usr/local/sbin/finanza-deploy && docker compose version'
+            command=check
           else
             [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
-            command="/usr/local/sbin/finanza-deploy $DEPLOY_SHA && if grep -qx '$DEPLOY_SHA' /opt/finanza-deploy/active; then echo FINANZA_SHA_ACTIVE; fi"
+            command="deploy $DEPLOY_SHA"
           fi
-          umask 077
-          key=$(mktemp)
-          known_hosts=$(mktemp)
-          trap 'rm -f "$key" "$known_hosts" "$known_hosts.result"' EXIT
-          printf '%s\n' "$VPS_SSH_KEY" > "$key"
-          printf '%s\n' 'finanza-production ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICHMDere3pG0+bTky56xM0nN60Q/Wv4pZdYoV6K5jYdK' > "$known_hosts"
-          ssh -p "$VPS_SSH_PORT" -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes -o HostKeyAlias=finanza-production \
-            -o UserKnownHostsFile="$known_hosts" -o ConnectTimeout=15 \
-            -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
-            "$VPS_USER@$VPS_HOST" "$command" | tee "$known_hosts.result"
-          if grep -qx FINANZA_SHA_ACTIVE "$known_hosts.result"; then
+          result=$(mktemp)
+          trap 'rm -f "$result"' EXIT
+          bash .finanza-ops/deploy/finanza-ci-ssh.sh "$command" | tee "$result"
+          if grep -qx FINANZA_SHA_ACTIVE "$result"; then
             printf 'active=true\n' >> "$GITHUB_OUTPUT"
           fi
 

@@ -38,10 +38,7 @@ permissions:
 
 env:
   VPS_HOST: ${{ secrets.VPS_HOST }}
-  VPS_USER: ${{ secrets.VPS_USER || 'root' }}
   VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || '8443' }}
-  VPS_DOWNLOADS_PATH: /var/www/finanzaai.tech/downloads
-  VPS_FRONTEND_DIST: /opt/finanza/frontend/dist
 
 jobs:
   publish:
@@ -179,85 +176,23 @@ jobs:
           fi
           echo 'APK version and release signature verified.'
 
-      - name: Configure production SSH
-        run: |
-          set -euo pipefail
-          : "${VPS_HOST:?Missing VPS_HOST secret}"
-          : "${VPS_USER:?Missing VPS_USER secret}"
-          : "${VPS_SSH_PORT:?Missing VPS_SSH_PORT secret}"
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -p "$VPS_SSH_PORT" -H "$VPS_HOST" > ~/.ssh/known_hosts
-          test -s ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-
-      - name: Upload candidate to the VPS staging path
-        run: |
-          set -euo pipefail
-          REMOTE_APK="/tmp/finanza-test-v${{ inputs.version }}-${GITHUB_RUN_ID}.apk"
-          scp -P "$VPS_SSH_PORT" -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes \
-            -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -O \
-            "$APK_PATH" "$VPS_USER@$VPS_HOST:$REMOTE_APK"
-          echo "REMOTE_APK=$REMOTE_APK" >> "$GITHUB_ENV"
+      - name: Checkout workflow SSH client
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: deploy/finanza-ci-ssh.sh
+          sparse-checkout-cone-mode: false
+          path: .finanza-ops
+          persist-credentials: false
 
       - name: Atomically publish versioned APK only
+        env:
+          VERSION: ${{ inputs.version }}
+          FINANZA_CI_SSH_KEY: ${{ secrets.FINANZA_CI_SSH_KEY }}
         run: |
           set -euo pipefail
-          ssh -p "$VPS_SSH_PORT" -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes \
-            "$VPS_USER@$VPS_HOST" \
-            "bash -s -- '${{ inputs.version }}' '$APK_SHA256' '$REMOTE_APK' '$VPS_DOWNLOADS_PATH' '$VPS_FRONTEND_DIST'" <<'REMOTE'
-          set -euo pipefail
-          version="$1"
-          expected_sha256="$2"
-          incoming="$3"
-          downloads_path="$4"
-          frontend_dist="$5"
-          filename="Financa_new_v${version}.apk"
-          public_target="${downloads_path}/${filename}"
-          frontend_target="${frontend_dist}/${filename}"
-          backup_dir="/opt/backups/finanza-test-apk"
-          timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-
-          verify_sha256() {
-            local path="$1"
-            local actual
-            actual="$(sha256sum "$path" | cut -d ' ' -f 1)"
-            [[ "$actual" == "$expected_sha256" ]]
-          }
-
-          backup_if_exists() {
-            local path="$1"
-            local label="$2"
-            if [[ -e "$path" ]]; then
-              cp -a -- "$path" "$backup_dir/${label}-${filename}.${timestamp}.bak"
-            fi
-          }
-
-          test -s "$incoming"
-          test -d "$downloads_path"
-          test -d "$frontend_dist"
-          mkdir -p "$backup_dir"
-          backup_if_exists "$frontend_target" frontend
-          backup_if_exists "$public_target" downloads
-
-          frontend_tmp="$(mktemp "${frontend_target}.new.XXXXXX")"
-          public_tmp="$(mktemp "${public_target}.new.XXXXXX")"
-          trap 'rm -f "$frontend_tmp" "$public_tmp" "$incoming"' EXIT
-          install -m 0644 "$incoming" "$frontend_tmp"
-          install -m 0644 "$incoming" "$public_tmp"
-          verify_sha256 "$frontend_tmp"
-          verify_sha256 "$public_tmp"
-          mv -f "$frontend_tmp" "$frontend_target"
-          mv -f "$public_tmp" "$public_target"
-          verify_sha256 "$frontend_target"
-          verify_sha256 "$public_target"
-
-          # Keep the stable canonical APK and API metadata unchanged until release approval.
-          # This test candidate is reachable only through its explicit versioned URL.
-          echo "Published ${public_target} without changing Financa_new.apk or API version metadata."
-          REMOTE
+          bash .finanza-ops/deploy/finanza-ci-ssh.sh \
+            "publish-test $VERSION $APK_SHA256" < "$APK_PATH"
 
       - name: Verify public download and unchanged API contract
         env:
